@@ -37,9 +37,9 @@ export class PaymentMailFormatError extends Error {
 const CARD_SENDER = "info@mail.rakuten-card.co.jp";
 const PAY_SENDER = "no-reply@mail.pay.rakuten.co.jp";
 
-const CONFIRMED_ROW = /(\d{4}\/\d{2}\/\d{2}) (\S.{0,99}?) (-?[\d,]+) ?円 支払方法/g;
-const CONFIRMED_TOTAL = /合計 (-?[\d,]+) ?円/g;
-const FLASH_ROW = /(\d{4}\/\d{2}\/\d{2}) (?:本人|家族) (-?[\d,]+) ?円/g;
+const CONFIRMED_ROW = /(\d{4}\/\d{2}\/\d{2}) (\S.{0,99}?) ([-−]?[\d,]+) ?円 支払方法/g;
+const CONFIRMED_TOTAL = /合計 ([-−]?[\d,]+) ?円/g;
+const FLASH_ROW = /(\d{4}\/\d{2}\/\d{2}) (?:本人|家族) ([-−]?[\d,]+) ?円/g;
 const SUICA_DATE = /ご利用日時 (\d{4}\/\d{2}\/\d{2})/;
 const SUICA_AMOUNT = / 金額 ([\d,]+) ?円/;
 
@@ -112,7 +112,7 @@ function toIsoDate(value: string): string {
 }
 
 function toAmount(value: string): number {
-	return Number(value.replaceAll(",", ""));
+	return Number(value.replaceAll(",", "").replace("−", "-"));
 }
 
 /** HTML のタグを落とし、空白の連続を1つにまとめる。表のセル同士がくっつかないようタグは空白に置き換える。 */
@@ -121,12 +121,30 @@ function toPlainText(body: string): string {
 		.replace(/<!--[\s\S]*?-->/g, " ")
 		.replace(/<(style|script|head|title)\b[\s\S]*?<\/\1>/gi, " ")
 		.replace(/<[^>]*>/g, " ")
-		.replace(/&nbsp;|&#160;/gi, " ")
-		.replace(/&yen;|&#165;/gi, "¥")
-		.replace(/&lt;/gi, "<")
-		.replace(/&gt;/gi, ">")
-		.replace(/&quot;/gi, '"')
-		.replace(/&#39;|&apos;/gi, "'")
-		.replace(/&amp;/gi, "&")
+		.replace(/&(#x[\da-f]{1,6}|#\d{1,7}|[a-z]+);/gi, decodeEntity)
 		.replace(/(?:\s|\u200b|\u200c|\u200d|\ufeff)+/g, " ");
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+	nbsp: " ",
+	yen: "¥",
+	lt: "<",
+	gt: ">",
+	quot: '"',
+	apos: "'",
+	amp: "&",
+	minus: "−",
+	ndash: "–",
+	mdash: "—",
+	middot: "·",
+	times: "×",
+};
+
+/** HTML の文字参照を1つ戻す。知らないものは、あとで気づけるようにそのまま残す。 */
+function decodeEntity(entity: string, body: string): string {
+	if (!body.startsWith("#")) {
+		return NAMED_ENTITIES[body.toLowerCase()] ?? entity;
+	}
+	const code = /^#x/i.test(body) ? Number.parseInt(body.slice(2), 16) : Number(body.slice(1));
+	return code <= 0x10ffff ? String.fromCodePoint(code) : entity;
 }

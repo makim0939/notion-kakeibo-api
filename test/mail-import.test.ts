@@ -30,6 +30,19 @@ describe("parsePaymentMail", () => {
 		});
 	});
 
+	it("HTML の文字参照で書かれた店名と、返金の負の金額を読む", () => {
+		const mail = parsePaymentMail(
+			confirmed(
+				`${row("2026/11/03", "楽天ＳＰ&nbsp;楽天ペイセブン&minus;イレ", "338")}${row("2026/11/04", "店&#8722;&#x41;", "&minus;100")}合計 238 円`,
+			),
+		);
+		expect(mail?.charges).toEqual([
+			{ date: "2026-11-03", merchant: "楽天ＳＰ 楽天ペイセブン−イレ", amount: 338 },
+			{ date: "2026-11-04", merchant: "店−A", amount: -100 },
+		]);
+		expect(resolveMerchant(mail?.charges[0].merchant ?? "").name).toBe("セブンイレブン");
+	});
+
 	it("合計が合わない・明細がない確定版はエラーにする", () => {
 		expect(() => parsePaymentMail(confirmed(`${row("2026/12/06", "店", "1,000")}合計 1,500 円`))).toThrow(
 			PaymentMailFormatError,
