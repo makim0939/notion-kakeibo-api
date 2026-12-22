@@ -1,0 +1,64 @@
+import { Hono } from "hono";
+import type { AppEnv } from "../env";
+import { log } from "../lib/log";
+import { buildErrorBody, toFieldErrors } from "../lib/response";
+import { apiKeyAuth } from "../middleware/auth";
+import { expirePendingExpenses, importPaymentMail } from "../services/mail-import";
+import { PaymentMailFormatError, parsePaymentMail } from "../services/payment-mail";
+import { createNotionServiceFromEnv } from "../services/summary-refresh";
+import { paymentMailSchema } from "../validators/payment-mail";
+
+export const importsRoute = new Hono<AppEnv>();
+
+importsRoute.use("*", apiKeyAuth);
+
+/** 決済メールを1通受け取り、明細を家計簿に反映する。同じメールを何度送っても増えない。 */
+importsRoute.post("/mail", async (c) => {
+	const requestId = c.get("requestId");
+
+	const body = await c.req.json().catch(() => undefined);
+	if (body === undefined) {
+		return c.json(buildErrorBody("invalid_json", "リクエストボディが JSON として解釈できません。", requestId), 400);
+	}
+
+	const input = paymentMailSchema.safeParse(body);
+	if (!input.success) {
+		const errors = toFieldErrors(input.error);
+		return c.json(
+			buildErrorBody("validation_error", errors[0]?.message ?? "リクエストが不正です。", requestId, errors),
+			400,
+		);
+	}
+
+	try {
+		const mail = parsePaymentMail(input.data);
+		if (mail === null) {
+			return c.json({ success: true, status: "ignored" });
+		}
+
+		const notionService = createNotionServiceFromEnv(c.env);
+		const result = await importPaymentMail(notionService, input.data.id, mail);
+		const latestDate = mail.charges
+			.map((charge) => charge.date)
+			.sort()
+			.at(-1);
+		if (mail.kind === "confirmed" && latestDate) {
+			await expirePendingExpenses(notionService, latestDate);
+		}
+		log("info", "payment_mail_imported", { requestId, mailId: input.data.id, kind: mail.kind, ...result });
+		return c.json({ success: true, status: "imported", kind: mail.kind, ...result });
+	} catch (error) {
+		if (!(error instanceof PaymentMailFormatError)) {
+			throw error;
+		}
+		log("error", "payment_mail_unreadable", { requestId, mailId: input.data.id, reason: error.message });
+		return c.json(
+			buildErrorBody(
+				"unreadable_mail",
+				"決済メールを読み取れませんでした。書式が変わった可能性があります。",
+				requestId,
+			),
+			422,
+		);
+	}
+});

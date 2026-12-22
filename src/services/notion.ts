@@ -2,7 +2,13 @@ import type { BlockObjectRequest, PageObjectResponse, QueryDataSourceResponse } 
 import { Client } from "@notionhq/client";
 import { monthRange } from "../lib/date";
 import { describeError, log } from "../lib/log";
-import type { CategoryHistoryRecord, ExpenseRequest, MonthlyExpense } from "../types/expense";
+import type {
+	CategoryHistoryRecord,
+	ExpensePatch,
+	ExpenseRequest,
+	MonthlyExpense,
+	RecordedExpense,
+} from "../types/expense";
 import { UNCATEGORIZED } from "../types/expense";
 import type { SummaryValues } from "../types/summary";
 import { ACHIEVED_MARK, SUMMARY_PROPERTY } from "../types/summary";
@@ -86,6 +92,9 @@ export function createNotionService(config: NotionServiceConfig) {
 	return {
 		createExpensePage: (expense: ExpenseRequest, summaryPageId: string | null) =>
 			createExpensePage(notion, databaseId, expense, summaryPageId),
+		updateExpensePage: (pageId: string, patch: ExpensePatch) => updateExpensePage(notion, pageId, patch),
+		queryRecordedExpenses: (from: string, toExclusive: string, name?: string) =>
+			queryRecordedExpenses(notion, dataSourceId, from, toExclusive, name),
 		fetchExpenseCategoryRecords: (limit: number) => fetchExpenseCategoryRecords(notion, dataSourceId, limit),
 		fetchSummaryIdByDate: (date: Date) => fetchSummaryIdByDate(notion, summaryDataSourceId, date),
 		fetchSummaryValues: (pageId: string) => fetchSummaryValues(notion, pageId, summaryDataSourceId),
@@ -119,11 +128,73 @@ export async function createExpensePage(
 			支払い方法: { select: { name: expense.paymentMethod } },
 			購入日: { date: { start: expense.date } },
 			カテゴリ: { select: { name: expense.category ?? UNCATEGORIZED } },
+			...(expense.note ? { 備考: { rich_text: [{ text: { content: expense.note } }] } } : {}),
 			...(summaryPageId ? { 月次サマリ: { relation: [{ id: summaryPageId }] } } : {}),
 		},
 	});
 
 	return { id: response.id, url: "url" in response ? response.url : null };
+}
+
+/** 登録済みの支出を書き換える。指定しなかった項目には触れない。 */
+export async function updateExpensePage(notion: Client, pageId: string, patch: ExpensePatch): Promise<void> {
+	await notion.pages.update({
+		page_id: pageId,
+		properties: {
+			...(patch.name === undefined ? {} : { 名前: { title: [{ text: { content: patch.name } }] } }),
+			...(patch.amount === undefined ? {} : { 金額: { number: patch.amount } }),
+			...(patch.category === undefined ? {} : { カテゴリ: { select: { name: patch.category } } }),
+			...(patch.note === undefined ? {} : { 備考: { rich_text: [{ text: { content: patch.note } }] } }),
+		},
+	});
+}
+
+/**
+ * 期間内の支出を、照合に必要な項目つきで取得する。name を渡すと、その名前の支出だけに絞る。
+ * 取りこぼすと二重登録になるため、「備考」が読めない・件数が多すぎる場合は
+ * 空扱いにせずエラーにする。
+ */
+export async function queryRecordedExpenses(
+	notion: Client,
+	dataSourceId: string,
+	from: string,
+	toExclusive: string,
+	name?: string,
+): Promise<RecordedExpense[]> {
+	const pages = await fetchDataSourcePages(notion, {
+		data_source_id: dataSourceId,
+		filter: {
+			and: [
+				{ property: "購入日", date: { on_or_after: from } },
+				{ property: "購入日", date: { before: toExclusive } },
+				...(name === undefined ? [] : [{ property: "名前", title: { equals: name } }]),
+			],
+		},
+		sorts: [{ property: "購入日", direction: "ascending" }],
+	});
+
+	if (pages.length >= NOTION_PAGE_SIZE * MAX_PAGES_PER_QUERY) {
+		throw new Error("too many expenses to reconcile");
+	}
+
+	return pages.map((page) => {
+		const { 名前: name, 金額: amount, カテゴリ: category, 支払い方法: method, 備考: note } = page.properties;
+		const date = extractDateStart(page.properties.購入日);
+
+		if (name?.type !== "title" || amount?.type !== "number" || note?.type !== "rich_text" || date === null) {
+			throw new Error("expense database schema is not supported: 名前・金額・購入日・備考 are required");
+		}
+
+		return {
+			pageId: page.id,
+			name: extractTitle(name) ?? "",
+			amount: amount.number ?? 0,
+			category: category?.type === "select" ? (category.select?.name ?? UNCATEGORIZED) : UNCATEGORIZED,
+			date,
+			paymentMethod: method?.type === "select" ? (method.select?.name ?? null) : null,
+			note: note.rich_text.map((part) => part.plain_text).join(""),
+		};
+	});
 }
 
 /**

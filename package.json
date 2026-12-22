@@ -7,7 +7,8 @@
         "cf-typegen": "wrangler types --env-interface CloudflareBindings",
         "prepare": "husky",
         "typecheck": "npm run cf-typegen && tsc --noEmit",
-        "check": "biome check src/"
+        "check": "biome check src/",
+        "test": "vitest run"
     },
     "dependencies": {
         "@notionhq/client": "^5.22.0",
@@ -19,6 +20,7 @@
         "husky": "^9.1.7",
         "lint-staged": "^16.4.0",
         "typescript": "^6.0.3",
+        "vitest": "^5.1.2",
         "wrangler": "^4.4.0"
     },
     "lint-staged": {

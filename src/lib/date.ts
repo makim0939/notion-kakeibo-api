@@ -62,3 +62,15 @@ export function previousMonth(month: string): string {
 	const prevMonth = monthNumber === 1 ? 12 : monthNumber - 1;
 	return `${String(prevYear).padStart(4, "0")}-${String(prevMonth).padStart(2, "0")}`;
 }
+
+/** YYYY-MM-DD に日数を足した日付を返す。 */
+export function addDays(date: string, days: number): string {
+	const parsed = new Date(`${date}T00:00:00Z`);
+	parsed.setUTCDate(parsed.getUTCDate() + days);
+	return parsed.toISOString().slice(0, 10);
+}
+
+/** 2つの YYYY-MM-DD の差を日数（絶対値）で返す。 */
+export function daysBetween(a: string, b: string): number {
+	return Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / (24 * 60 * 60 * 1000);
+}

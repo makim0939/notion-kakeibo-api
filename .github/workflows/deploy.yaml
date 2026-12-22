@@ -32,6 +32,9 @@ jobs:
       - name: フォーマットチェック
         run: npm run check
 
+      - name: テスト
+        run: npm test
+
       - name: デプロイ
         run: npx wrangler deploy
         env:

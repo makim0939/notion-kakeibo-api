@@ -38,6 +38,8 @@ export type ExpenseRequest = {
 	paymentMethod: PaymentMethod;
 	date: string;
 	category?: string;
+	/** Notion の「備考」に書く内容。自動取り込みの照合キーを残すのに使う。 */
+	note?: string;
 };
 
 export type CategoryHistoryRecord = {
@@ -52,4 +54,24 @@ export type MonthlyExpense = {
 	category: string;
 	/** YYYY-MM-DD。日付未設定なら null。 */
 	date: string | null;
+};
+
+/** メール取り込みで、登録済みの支出と照合するための情報。 */
+export type RecordedExpense = {
+	pageId: string;
+	name: string;
+	amount: number;
+	category: string;
+	/** YYYY-MM-DD。 */
+	date: string;
+	paymentMethod: string | null;
+	note: string;
+};
+
+/** 登録済みの支出への変更。指定した項目だけを書き換える。 */
+export type ExpensePatch = {
+	name?: string;
+	amount?: number;
+	category?: string;
+	note?: string;
 };

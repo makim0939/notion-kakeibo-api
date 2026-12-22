@@ -1,0 +1,233 @@
+import { describe, expect, it } from "vitest";
+import type { MailImportStore } from "../src/services/mail-import";
+import { EXPIRED_NAME, expirePendingExpenses, importPaymentMail, PENDING_NAME } from "../src/services/mail-import";
+import { resolveMerchant } from "../src/services/merchant";
+import { PaymentMailFormatError, parsePaymentMail } from "../src/services/payment-mail";
+import type { CategoryHistoryRecord, RecordedExpense } from "../src/types/expense";
+
+const CARD = "楽天カード株式会社 <info@mail.rakuten-card.co.jp>";
+const PAY = "楽天ペイ <no-reply@mail.pay.rakuten.co.jp>";
+
+const row = (date: string, merchant: string, amount: string) =>
+	`<tr><td>${date}</td><td>${merchant}</td><td><b>${amount}</b> 円</td></tr><tr><td>支払方法：1回 ｜ 支払月：2027/01 ｜ 利用者：本人</td></tr>`;
+
+const confirmed = (body: string) => ({ id: "m1", from: CARD, subject: "カード利用のお知らせ(本人ご利用分)", body });
+
+describe("parsePaymentMail", () => {
+	it("確定版の複数の区分を読み、合計と照合する", () => {
+		const mail = parsePaymentMail(
+			confirmed(
+				`<style>td{}</style><table><tr><td>ご利用日</td><td>ご利用先</td><td>ご利用金額</td></tr>${row("2026/12/06", "Ｓｕｉｃａチャージ（楽天ペイ）", "1,000")}${row("2026/12/14", "ﾃｽﾄ&amp;ｼﾖﾂﾌﾟ", "7,970")}<tr><td>合計</td><td>8,970 円</td></tr>${row("2026/12/06", "楽天ＳＰ　テスト店", "2,000")}<tr><td>合計 2,000 円</td></tr></table>`,
+			),
+		);
+		expect(mail).toEqual({
+			kind: "confirmed",
+			charges: [
+				{ date: "2026-12-06", merchant: "Ｓｕｉｃａチャージ（楽天ペイ）", amount: 1000 },
+				{ date: "2026-12-14", merchant: "ﾃｽﾄ&ｼﾖﾂﾌﾟ", amount: 7970 },
+				{ date: "2026-12-06", merchant: "楽天ＳＰ テスト店", amount: 2000 },
+			],
+		});
+	});
+
+	it("合計が合わない・明細がない確定版はエラーにする", () => {
+		expect(() => parsePaymentMail(confirmed(`${row("2026/12/06", "店", "1,000")}合計 1,500 円`))).toThrow(
+			PaymentMailFormatError,
+		);
+		expect(() => parsePaymentMail(confirmed("<p>書式が変わった</p>"))).toThrow(PaymentMailFormatError);
+	});
+
+	it("速報版と Suica を読む", () => {
+		expect(
+			parsePaymentMail({
+				id: "m2",
+				from: CARD,
+				subject: "【速報版】カード利用のお知らせ(本人ご利用分)",
+				body: "<td>2026/12/20</td><td>本人</td><td>18,000 円</td><td>2026/12/20</td><td>本人</td><td>928 円</td>",
+			}),
+		).toEqual({
+			kind: "flash",
+			charges: [
+				{ date: "2026-12-20", merchant: null, amount: 18000 },
+				{ date: "2026-12-20", merchant: null, amount: 928 },
+			],
+		});
+		expect(
+			parsePaymentMail({
+				id: "m3",
+				from: PAY,
+				subject: "Suica入金（チャージ）完了のお知らせ",
+				body: "<th>ご利用日時</th><td>2026/12/19(土) 21:09</td><th>金額</th><td>2,000円</td>",
+			}),
+		).toEqual({ kind: "suica", charges: [{ date: "2026-12-19", merchant: "Suicaチャージ", amount: 2000 }] });
+	});
+
+	it("宣伝メールと、差出人の違うメールは無視する", () => {
+		expect(parsePaymentMail({ ...confirmed("x"), subject: "ポイント進呈" })).toBeNull();
+		expect(parsePaymentMail({ ...confirmed("x"), from: "info@mail.rakuten-card.co.jp <evil@example.com>" })).toBeNull();
+	});
+});
+
+describe("resolveMerchant", () => {
+	it.each([
+		["ﾏﾂｸｽﾊﾞﾘﾕﾄｳｶｲ(ｶ", "マックスバリュ", "日用・食費"],
+		["ｽﾀ-ﾊﾞﾂｸｽｺ-ﾋ-ｼﾞﾔﾊﾟ", "スタバ", "遊び費"],
+		["楽天ＳＰ　楽天ペイセブン−イレ", "セブンイレブン", "日用・食費"],
+		["ﾃﾞｨ-ｴﾑｴﾑﾄﾞｯﾄｺﾑ", "DMMTV", "遊び費"],
+		["ｶﾌﾞｼｷｶﾞｲｼﾔｲﾝﾌｵﾘﾂﾁ", "チャージスポット", "遊び費"],
+		["GOOGLE YOUTUBE MU", "YoutubeMusic", "遊び費"],
+		["楽天証券投信積立０．５％～", "投資信託", "投資"],
+	])("%s は %s になる", (raw, name, category) => {
+		expect(resolveMerchant(raw)).toEqual({ name, category });
+	});
+
+	it("規則にない店は整えた名前だけを返す", () => {
+		expect(resolveMerchant("楽天ＳＰ　テスト　ﾊﾟﾝ")).toEqual({ name: "テスト パン" });
+		expect(resolveMerchant("楽天ＳＰ　楽天ペイ加盟店")).toEqual({ name: "楽天ペイ加盟店" });
+	});
+});
+
+function fakeStore(initial: Partial<RecordedExpense>[] = [], history: CategoryHistoryRecord[] = []) {
+	const rows: RecordedExpense[] = initial.map((expense, index) => ({
+		pageId: `p${index}`,
+		name: "手入力",
+		amount: 0,
+		category: "日用・食費",
+		date: "2026-12-06",
+		paymentMethod: "カード",
+		note: "",
+		...expense,
+	}));
+	let failAfter = Number.POSITIVE_INFINITY;
+	const store: MailImportStore = {
+		queryRecordedExpenses: async (from, to, name) =>
+			rows
+				.filter((expense) => expense.date >= from && expense.date < to && (name === undefined || expense.name === name))
+				.map((expense) => ({ ...expense })),
+		fetchExpenseCategoryRecords: async () => history,
+		fetchSummaryIdByDate: async () => null,
+		createExpensePage: async (expense) => {
+			if (failAfter-- <= 0) throw new Error("notion down");
+			const pageId = `new${rows.length}`;
+			rows.push({ ...expense, pageId, category: expense.category ?? "", note: expense.note ?? "" });
+			return { id: pageId };
+		},
+		updateExpensePage: async (pageId, patch) => {
+			Object.assign(rows.find((expense) => expense.pageId === pageId) ?? {}, patch);
+		},
+	};
+	return {
+		store,
+		rows,
+		failAfter: (count: number) => {
+			failAfter = count;
+		},
+	};
+}
+
+const charge = (date: string, amount: number, merchant: string | null = null) => ({ date, amount, merchant });
+
+describe("importPaymentMail", () => {
+	it("速報版で仮登録し、確定版で店名とカテゴリを埋める", async () => {
+		const { store, rows } = fakeStore();
+		await importPaymentMail(store, "a", { kind: "flash", charges: [charge("2026-12-06", 2427)] });
+		expect(rows[0]).toMatchObject({ name: PENDING_NAME, category: "未分類" });
+
+		const result = await importPaymentMail(store, "b", {
+			kind: "confirmed",
+			charges: [charge("2026-12-06", 2427, "ﾏﾂｸｽﾊﾞﾘﾕ")],
+		});
+		expect(result).toEqual({ created: 0, matched: 1, skipped: 0 });
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ name: "マックスバリュ", category: "日用・食費" });
+	});
+
+	it("手入力やテンプレートの支出には結びつけるだけで、名前とカテゴリを変えない", async () => {
+		const { store, rows } = fakeStore([{ name: "食材 スーパー", amount: 2427 }]);
+		await importPaymentMail(store, "b", { kind: "confirmed", charges: [charge("2026-12-06", 2427, "ﾏﾂｸｽﾊﾞﾘﾕ")] });
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ name: "食材 スーパー", category: "日用・食費", note: "確定:b#1 ﾏﾂｸｽﾊﾞﾘﾕ" });
+	});
+
+	it("同じメールを送り直しても増えない。途中で失敗しても続きから入る", async () => {
+		const { store, rows, failAfter } = fakeStore();
+		const mail = {
+			kind: "confirmed" as const,
+			charges: [charge("2026-12-06", 127, "店"), charge("2026-12-06", 127, "店")],
+		};
+		failAfter(1);
+		await expect(importPaymentMail(store, "a", mail)).rejects.toThrow();
+		failAfter(10);
+		expect(await importPaymentMail(store, "a", mail)).toEqual({ created: 1, matched: 0, skipped: 1 });
+		expect(await importPaymentMail(store, "a", mail)).toEqual({ created: 0, matched: 0, skipped: 2 });
+		expect(rows).toHaveLength(2);
+	});
+
+	it("同額が並ぶときは日付の近い組から1対1で結びつける", async () => {
+		const { store, rows } = fakeStore([
+			{ amount: 1000, date: "2026-12-05" },
+			{ amount: 1000, date: "2026-12-06" },
+		]);
+		const result = await importPaymentMail(store, "a", {
+			kind: "confirmed",
+			charges: [charge("2026-12-06", 1000, "A"), charge("2026-12-04", 1000, "B"), charge("2026-12-06", 1000, "C")],
+		});
+		expect(result).toEqual({ created: 1, matched: 2, skipped: 0 });
+		expect(rows[1].note).toContain("A");
+		expect(rows[0].note).toContain("B");
+	});
+
+	it("切りのよい金額は前後1日、端数のある金額は前後3日まで同じ支払いとみなす", async () => {
+		const { store } = fakeStore([
+			{ amount: 1000, date: "2026-12-06" },
+			{ amount: 4510, date: "2026-12-06" },
+			{ amount: 712, date: "2026-12-06" },
+		]);
+		const result = await importPaymentMail(store, "a", {
+			kind: "confirmed",
+			charges: [charge("2026-12-09", 1000, "A"), charge("2026-12-08", 4510, "B"), charge("2026-12-10", 712, "C")],
+		});
+		expect(result).toEqual({ created: 2, matched: 1, skipped: 0 });
+	});
+
+	it("端数のある金額は、速報版と確定版なら前後7日まで結びつける", async () => {
+		const { store } = fakeStore([{ name: PENDING_NAME, amount: 6968, date: "2026-12-03", note: "速報:a#1" }]);
+		const result = await importPaymentMail(store, "b", {
+			kind: "confirmed",
+			charges: [charge("2026-12-07", 6968, "店")],
+		});
+		expect(result).toEqual({ created: 0, matched: 1, skipped: 0 });
+	});
+
+	it("現金の支出には結びつけない", async () => {
+		const { store } = fakeStore([{ amount: 2200, paymentMethod: "現金" }]);
+		const result = await importPaymentMail(store, "a", {
+			kind: "confirmed",
+			charges: [charge("2026-12-06", 2200, "店")],
+		});
+		expect(result.created).toBe(1);
+	});
+
+	it("本人が付け直したカテゴリを、店の規則より優先する", async () => {
+		const { store, rows } = fakeStore([], [{ 名前: "ZOZOTOWN", カテゴリ: "遊び費" }]);
+		await importPaymentMail(store, "a", { kind: "confirmed", charges: [charge("2026-12-07", 6968, "ｿﾞｿﾞﾀｳﾝ")] });
+		expect(rows[0]).toMatchObject({ name: "ZOZOTOWN", category: "遊び費" });
+	});
+
+	it("充電スポットの仮押さえは、速報版では登録しない", async () => {
+		const { store, rows } = fakeStore();
+		await importPaymentMail(store, "a", { kind: "flash", charges: [charge("2026-12-19", 1980)] });
+		expect(rows).toHaveLength(0);
+	});
+
+	it("確定しないまま45日を過ぎた仮の支出は0円にし、元の金額を残す", async () => {
+		const { store, rows } = fakeStore([
+			{ name: PENDING_NAME, amount: 5000, date: "2026-11-01", note: "速報:a#1" },
+			{ name: PENDING_NAME, amount: 5000, date: "2026-12-01", note: "速報:b#1" },
+			{ name: "手入力", amount: 5000, date: "2026-11-01" },
+		]);
+		expect(await expirePendingExpenses(store, "2026-12-22")).toBe(1);
+		expect(rows.map((expense) => expense.amount)).toEqual([0, 5000, 5000]);
+		expect(rows[0]).toMatchObject({ name: EXPIRED_NAME, note: "速報:a#1\n速報時の金額 5000円" });
+	});
+});

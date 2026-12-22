@@ -6,6 +6,7 @@ import { buildErrorBody } from "./lib/response";
 import { apiKeyAuth } from "./middleware/auth";
 import { requestContext } from "./middleware/request-context";
 import { expensesRoute } from "./routes/expenses";
+import { importsRoute } from "./routes/imports";
 import { summaryRoute } from "./routes/summary";
 import { createNotionServiceFromEnv, refreshRecentSummaries } from "./services/summary-refresh";
 import { EXPENSE_CATEGORIES, PAYMENT_METHODS, UNCATEGORIZED } from "./types/expense";
@@ -30,6 +31,7 @@ app.get("/categories", apiKeyAuth, (c) =>
 
 app.route("/expenses", expensesRoute);
 app.route("/summary", summaryRoute);
+app.route("/imports", importsRoute);
 
 app.notFound((c) => c.json(buildErrorBody("not_found", "エンドポイントが存在しません。", c.get("requestId")), 404));
 

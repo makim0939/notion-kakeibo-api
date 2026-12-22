@@ -1,0 +1,205 @@
+import { addDays, daysBetween } from "../lib/date";
+import { normalizeText } from "../lib/text";
+import type { CategoryHistoryRecord, ExpensePatch, ExpenseRequest, RecordedExpense } from "../types/expense";
+import { EXPENSE_NAME_MAX_LENGTH, UNCATEGORIZED } from "../types/expense";
+import { buildCategoryIndex, decideCategory } from "./category";
+import { resolveMerchant } from "./merchant";
+import type { MailCharge, ParsedPaymentMail, PaymentMailKind } from "./payment-mail";
+
+/** 店名がまだわからない支出の仮の名前。確定版が届くと店名に置き換わる。 */
+export const PENDING_NAME = "楽天カード（店名待ち）";
+
+/** 備考に書く照合キーの見出し。どの種類のメールと結びついた支出かを表す。 */
+const KIND_LABEL: Record<PaymentMailKind, string> = { confirmed: "確定", flash: "速報", suica: "Suica" };
+
+/** 同じ支払いとみなす日付のずれ。 */
+const MATCH_DAYS = 1;
+
+/**
+ * 端数のある金額に限って許す日付のずれ。ネット注文は注文日と計上日が数日ずれるため。
+ * 1,000円のような切りのよい金額は別の支払いと偶然一致しやすいので、広げない。
+ */
+const MATCH_DAYS_ODD_AMOUNT = 3;
+const ROUND_AMOUNT_UNIT = 100;
+
+/** 端数のある金額で、速報版と確定版を結びつけるときのずれ。確定版は計上日が数日遅れることがある。 */
+const MATCH_DAYS_FLASH_TO_CONFIRMED = 7;
+
+/**
+ * 速報版では登録しない金額。1,980円の速報は確定版に現れず、同じ日に充電スポットの数百円が確定する
+ * 例が続いたため、仮押さえと推定して除いている。本当の1,980円の買い物は確定版で登録される。
+ */
+const HOLD_AMOUNTS = [1980];
+
+/** 速報版だけが届いたまま、確定版がこの日数より先の利用分まで進んだら、請求されなかったとみなす。 */
+const PENDING_EXPIRES_DAYS = 45;
+export const EXPIRED_NAME = "楽天カード（確定せず）";
+
+const CATEGORY_HISTORY_LIMIT = 300;
+
+/** 取り込みに必要な Notion の操作。テストで差し替えられるように絞っている。 */
+export type MailImportStore = {
+	queryRecordedExpenses(from: string, toExclusive: string, name?: string): Promise<RecordedExpense[]>;
+	fetchExpenseCategoryRecords(limit: number): Promise<CategoryHistoryRecord[]>;
+	fetchSummaryIdByDate(date: Date): Promise<string | null>;
+	createExpensePage(expense: ExpenseRequest, summaryPageId: string | null): Promise<{ id: string }>;
+	updateExpensePage(pageId: string, patch: ExpensePatch): Promise<void>;
+};
+
+export type MailImportResult = {
+	/** 新しく登録した件数。 */
+	created: number;
+	/** 登録済みの支出と同じ支払いだった件数。 */
+	matched: number;
+	/** 前回までに取り込み済みだった件数。 */
+	skipped: number;
+};
+
+/**
+ * メール1通ぶんの明細を家計簿に反映する。
+ *
+ * 1回の支払いは、手入力・Suica・速報版・確定版と最大で4回現れる。
+ * 金額と日付が合う登録済みの支出があればそれに結びつけ、なければ新しく登録する。
+ * どのメールの何件目かを備考に残すので、途中で失敗しても同じメールを送り直せばよい。
+ */
+export async function importPaymentMail(
+	store: MailImportStore,
+	mailId: string,
+	mail: ParsedPaymentMail,
+): Promise<MailImportResult> {
+	const { kind } = mail;
+	const charges =
+		kind === "flash" ? mail.charges.filter((charge) => !HOLD_AMOUNTS.includes(charge.amount)) : mail.charges;
+	const result: MailImportResult = { created: 0, matched: 0, skipped: 0 };
+	if (charges.length === 0) {
+		return result;
+	}
+
+	const dates = charges.map((charge) => charge.date).sort();
+	const recorded = await store.queryRecordedExpenses(
+		addDays(dates[0], -MATCH_DAYS_FLASH_TO_CONFIRMED),
+		addDays(dates[dates.length - 1], MATCH_DAYS_FLASH_TO_CONFIRMED + 1),
+	);
+
+	const label = KIND_LABEL[kind];
+	const pending: { charge: MailCharge; key: string }[] = [];
+	charges.forEach((charge, index) => {
+		const key = `${label}:${mailId}#${index + 1}`;
+		if (recorded.some((expense) => expense.note.split(/\s+/).includes(key))) {
+			result.skipped += 1;
+		} else {
+			pending.push({ charge, key });
+		}
+	});
+	if (pending.length === 0) {
+		return result;
+	}
+
+	const categoryIndex = buildCategoryIndex(await store.fetchExpenseCategoryRecords(CATEGORY_HISTORY_LIMIT));
+	const describe = ({ merchant }: MailCharge) => {
+		if (merchant === null) {
+			return { name: PENDING_NAME, category: UNCATEGORIZED, note: "" };
+		}
+		const resolved = resolveMerchant(merchant);
+		const name = resolved.name.slice(0, EXPENSE_NAME_MAX_LENGTH);
+		// 本人が付け直したカテゴリを最優先し、次に店の規則、最後にキーワードで決める。
+		const category =
+			categoryIndex.exactMatches.get(normalizeText(name)) ?? resolved.category ?? decideCategory(name, categoryIndex);
+		return { name, category, note: ` ${merchant}` };
+	};
+
+	const matches = matchCharges(pending, recorded, label);
+	const summaryIds = new Map<string, string | null>();
+
+	for (const { charge, key } of pending) {
+		const { name, category, note } = describe(charge);
+		const expense = matches.get(key);
+
+		if (expense) {
+			// 名前やカテゴリは、仮の名前のままのときだけ埋める。本人が書いたものは変えない。
+			await store.updateExpensePage(expense.pageId, {
+				...(expense.name === PENDING_NAME && name !== PENDING_NAME ? { name } : {}),
+				...(expense.name === PENDING_NAME && expense.category === UNCATEGORIZED ? { category } : {}),
+				note: [expense.note, `${key}${note}`].filter(Boolean).join("\n"),
+			});
+			result.matched += 1;
+			continue;
+		}
+
+		const month = charge.date.slice(0, 7);
+		if (!summaryIds.has(month)) {
+			summaryIds.set(month, await store.fetchSummaryIdByDate(new Date(`${charge.date}T00:00:00Z`)));
+		}
+		await store.createExpensePage(
+			{ name, category, amount: charge.amount, date: charge.date, paymentMethod: "カード", note: `${key}${note}` },
+			summaryIds.get(month) ?? null,
+		);
+		result.created += 1;
+	}
+
+	return result;
+}
+
+/**
+ * 確定版が届かないままの仮の支出を0円にする。仮押さえや取り消しで、請求されなかったもの。
+ * 消さずに元の金額を備考に残すので、あとから見直せる。
+ *
+ * confirmedUntil は確定版に載っている最も新しい利用日。今日を基準にすると、
+ * 過去分をまとめて取り込むときに、確定版を処理する前の速報まで期限切れになる。
+ */
+export async function expirePendingExpenses(store: MailImportStore, confirmedUntil: string): Promise<number> {
+	const stale = await store.queryRecordedExpenses(
+		addDays(confirmedUntil, -PENDING_EXPIRES_DAYS * 2),
+		addDays(confirmedUntil, -PENDING_EXPIRES_DAYS),
+		PENDING_NAME,
+	);
+
+	for (const expense of stale) {
+		await store.updateExpensePage(expense.pageId, {
+			name: EXPIRED_NAME,
+			amount: 0,
+			note: `${expense.note}\n速報時の金額 ${expense.amount}円`,
+		});
+	}
+	return stale.length;
+}
+
+/**
+ * 明細と登録済みの支出を1対1で結びつける。
+ * 同じ金額が並ぶとき（Suica のチャージなど）に取り違えないよう、日付の近い組から確定させる。
+ */
+function matchCharges(
+	pending: { charge: MailCharge; key: string }[],
+	recorded: RecordedExpense[],
+	label: string,
+): Map<string, RecordedExpense> {
+	const pairs = pending.flatMap(({ charge, key }) => {
+		const allowedFor = (expense: RecordedExpense) => {
+			if (charge.amount % ROUND_AMOUNT_UNIT === 0) {
+				return MATCH_DAYS;
+			}
+			const flashToConfirmed = label === KIND_LABEL.confirmed && expense.note.includes(`${KIND_LABEL.flash}:`);
+			return flashToConfirmed ? MATCH_DAYS_FLASH_TO_CONFIRMED : MATCH_DAYS_ODD_AMOUNT;
+		};
+		return recorded
+			.filter(
+				(expense) =>
+					expense.amount === charge.amount &&
+					expense.paymentMethod !== "現金" &&
+					// 同じ種類のメールと結びついた支出は、別の支払い。
+					!expense.note.includes(`${label}:`) &&
+					daysBetween(expense.date, charge.date) <= allowedFor(expense),
+			)
+			.map((expense) => ({ key, expense, distance: daysBetween(expense.date, charge.date) }));
+	});
+
+	const matches = new Map<string, RecordedExpense>();
+	const used = new Set<string>();
+	for (const { key, expense } of pairs.sort((a, b) => a.distance - b.distance)) {
+		if (!matches.has(key) && !used.has(expense.pageId)) {
+			matches.set(key, expense);
+			used.add(expense.pageId);
+		}
+	}
+	return matches;
+}

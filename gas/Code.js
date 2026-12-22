@@ -1,0 +1,137 @@
+/**
+ * 決済メールを Notion Kakeibo API に送る Google Apps Script。
+ * メールの読み取りだけを行い、解析と登録はすべて API 側に任せる。
+ *
+ * スクリプトプロパティに API_URL（例: https://<worker>）と API_KEY を設定して使う。
+ */
+
+const QUERY =
+	"{from:info@mail.rakuten-card.co.jp from:no-reply@mail.pay.rakuten.co.jp} " +
+	"{subject:カード利用のお知らせ subject:Suica入金}";
+
+/** 定期実行で見る期間。止まっていても、この日数以内なら自動で追いつく。 */
+const LOOKBACK = "newer_than:14d";
+
+/** 送信済みとして覚えておく件数。スクリプトプロパティの1項目9KBに収まる範囲にする。 */
+const MAX_REMEMBERED = 400;
+
+/** 1回の実行を打ち切る時間。Apps Script の上限（6分）に余裕を残す。 */
+const TIME_BUDGET_MS = 4.5 * 60 * 1000;
+
+/** 最初に1度だけ実行する。15分ごとの取り込みを登録する。 */
+function setup() {
+	for (const trigger of ScriptApp.getProjectTriggers()) {
+		if (trigger.getHandlerFunction() === "importRecentMails") {
+			ScriptApp.deleteTrigger(trigger);
+		}
+	}
+	ScriptApp.newTrigger("importRecentMails").timeBased().everyMinutes(15).create();
+	importRecentMails();
+}
+
+/** 15分ごとに実行される。 */
+function importRecentMails() {
+	importMails(LOOKBACK);
+}
+
+/** 過去分をまとめて取り込む。BACKFILL_FROM（例: 2026/11/01）以降が対象。途中で止まったら、もう一度実行すれば続きから進む。 */
+function backfill() {
+	const from = PropertiesService.getScriptProperties().getProperty("BACKFILL_FROM");
+	if (!/^\d{4}\/\d{2}\/\d{2}$/.test(from || "")) {
+		throw new Error("スクリプトプロパティ BACKFILL_FROM に 2026/11/01 の形で開始日を設定してください");
+	}
+	importMails(`after:${from}`);
+}
+
+function importMails(period) {
+	const lock = LockService.getScriptLock();
+	if (!lock.tryLock(1000)) {
+		return;
+	}
+
+	try {
+		const startedAt = Date.now();
+		const properties = PropertiesService.getScriptProperties();
+		const sent = JSON.parse(properties.getProperty("SENT_IDS") || "[]");
+		const failures = [];
+
+		// 古い順に送る。速報版が先、確定版が後になり、店名があとから埋まる。
+		const ids = listMessageIds(`${QUERY} ${period}`).filter((id) => !sent.includes(id));
+		for (const id of ids.reverse()) {
+			if (Date.now() - startedAt > TIME_BUDGET_MS) {
+				console.log("時間切れのため、残りは次の実行で取り込みます");
+				break;
+			}
+
+			const error = send(readMail(id));
+			if (error) {
+				failures.push(`${id}: ${error}`);
+				continue;
+			}
+
+			sent.push(id);
+			properties.setProperty("SENT_IDS", JSON.stringify(sent.slice(-MAX_REMEMBERED)));
+			// 直前の登録が Notion の検索に反映されるのを待つ。
+			Utilities.sleep(1500);
+		}
+
+		// 例外にすると、Apps Script が失敗を本人にメールで知らせてくれる。
+		if (failures.length > 0) {
+			throw new Error(`取り込めなかったメールがあります\n${failures.join("\n")}`);
+		}
+	} finally {
+		lock.releaseLock();
+	}
+}
+
+function listMessageIds(query) {
+	const ids = [];
+	let pageToken;
+	do {
+		const page = Gmail.Users.Messages.list("me", { q: query, maxResults: 100, pageToken });
+		ids.push(...(page.messages || []).map((message) => message.id));
+		pageToken = page.nextPageToken;
+	} while (pageToken);
+	return ids;
+}
+
+function readMail(id) {
+	const { payload } = Gmail.Users.Messages.get("me", id, { format: "full" });
+	const header = (name) => (payload.headers.find((h) => h.name.toLowerCase() === name) || {}).value || "";
+	return {
+		id,
+		from: header("from"),
+		subject: header("subject"),
+		body: findBody(payload, "text/html") || findBody(payload, "text/plain"),
+	};
+}
+
+function findBody(part, mimeType) {
+	if (part.mimeType === mimeType && part.body && part.body.data) {
+		const data = part.body.data;
+		// 環境によって、デコード済みのバイト列か Base64 文字列のどちらかで返る。
+		const bytes = typeof data === "string" ? Utilities.base64DecodeWebSafe(data) : data;
+		return Utilities.newBlob(bytes).getDataAsString("UTF-8");
+	}
+	for (const child of part.parts || []) {
+		const found = findBody(child, mimeType);
+		if (found) {
+			return found;
+		}
+	}
+	return "";
+}
+
+/** 送信に失敗したら理由を返す。成功なら null。 */
+function send(mail) {
+	const properties = PropertiesService.getScriptProperties();
+	const response = UrlFetchApp.fetch(`${properties.getProperty("API_URL")}/imports/mail`, {
+		method: "post",
+		contentType: "application/json",
+		headers: { "X-API-Key": properties.getProperty("API_KEY") },
+		payload: JSON.stringify(mail),
+		muteHttpExceptions: true,
+	});
+	const status = response.getResponseCode();
+	return status === 200 ? null : `HTTP ${status} ${response.getContentText().slice(0, 200)}`;
+}

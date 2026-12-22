@@ -5,6 +5,9 @@ iPhoneショートカットから手間なくに支出を記録。Notionで家�
 
 ## 家計簿管理フロー
 
+楽天カード・楽天ペイ・Suicaチャージは、[決済メールから自動で登録](docs/決済メールの自動取り込み.md)する。操作は不要。
+現金と PayPay は、次の手順で記録する。
+
 支出の記録に必要な作業は2つだけ。
 - iPhoneでタッチ決済。または、決済完了画面で背面タップ。
 - 支出名を入力
@@ -50,6 +53,7 @@ updateSummary -- 毎時トリガー --> KakeiboDB
 | `GET` | `/health` | 疎通確認 | 不要 |
 | `GET` | `/categories` | 登録できるカテゴリと支払い方法の一覧 | 必要 |
 | `POST` | `/expenses` | 支出を1件登録する | 必要 |
+| `POST` | `/imports/mail` | 決済メールを1通受け取り、明細を登録する | 必要 |
 | `POST` | `/summary` | 指定した月次サマリページを今すぐ最新化する | 必要 |
 
 リクエスト項目とレスポンスは [docs/エンドポイント.md](docs/エンドポイント.md) を参照。
@@ -74,6 +78,7 @@ updateSummary -- 毎時トリガー --> KakeiboDB
 | 400 | `summary_page_unavailable` | サマリページを読み取れない |
 | 401 | `unauthorized` | API キーが不正 |
 | 404 | `not_found` | 該当するエンドポイントがない |
+| 422 | `unreadable_mail` | 決済メールを読み取れない（書式変更の可能性） |
 | 500 | `server_misconfigured` | サーバ側に `API_KEY` が未設定 |
 | 500 | `internal_error` | 想定外のエラー |
 | 502 | `notion_error` | Notion API との連携に失敗 |
