@@ -42,8 +42,9 @@
 	let months = [];
 
 	const digits = (text) => text.normalize("NFKC").replace(/[^\d]/g, "");
-	const format = (value) => (value === null || value === "" ? "" : Number(value).toLocaleString("ja-JP"));
-	const isDone = (item) => REQUIRED.every((field) => item[field] !== null);
+	// 未入力（null）の項目は、google.script.run を通ると項目ごと消えて undefined になる。
+	const format = (value) => ((value ?? "") === "" ? "" : Number(value).toLocaleString("ja-JP"));
+	const isDone = (item) => REQUIRED.every((field) => typeof item[field] === "number");
 
 	function show(text, isError) {
 		$("message").textContent = text;
