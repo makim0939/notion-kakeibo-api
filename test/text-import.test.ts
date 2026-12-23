@@ -14,7 +14,7 @@ describe("parseCashMemo", () => {
 		["ラーメン1000円", [[TODAY, "ラーメン", 1000]]],
 		["ラーメン 1,000", [[TODAY, "ラーメン", 1000]]],
 		["ラーメンで¥１２００", [[TODAY, "ラーメン", 1200]]],
-		["5千円", [[TODAY, "現金（内容なし）", 5000]]],
+		["5千円", [[TODAY, "現金", 5000]]],
 		["飲み会1万2千500円", [[TODAY, "飲み会", 12500]]],
 		[
 			"昨日ラーメン1000円床屋5000円、今日はパン500円です。",
@@ -51,7 +51,14 @@ describe("toCashMemo", () => {
 		["100均", TODAY, "100均"],
 		["昨日 床屋", "2026-12-22", "床屋"],
 		["土曜の昼ごはん", "2026-12-19", "昼ごはん"],
-		["", TODAY, "現金（内容なし）"],
+		["日曜日昼ごはん", "2026-12-20", "昼ごはん"],
+		["日曜大工 木材", TODAY, "日曜大工 木材"],
+		["3日前 床屋", "2026-12-20", "床屋"],
+		["先週 床屋", "2026-12-16", "床屋"],
+		["先週の土曜 床屋", "2026-12-19", "床屋"],
+		["先週の日曜日 床屋", "2026-12-20", "床屋"],
+		["先週の月曜 床屋", "2026-12-14", "床屋"],
+		["", TODAY, "現金"],
 	])("名前「%s」", (name, date, expected) => {
 		const input = cashMemoSchema.parse({ name, amount: "1000" });
 		expect("name" in input && toCashMemo(input, TODAY)).toEqual({ date, name: expected, amount: 1000 });
@@ -129,7 +136,11 @@ describe("PayPay の取引履歴", () => {
 		expect(await importPayPayCsv(store, csv)).toMatchObject({ created: 1, matched: 1, skipped: 0, remaining: 0 });
 		expect(rows[0]).toMatchObject({ name: "昼ごはん", note: "PayPay:1" });
 		expect(rows[2]).toMatchObject({ name: "パン屋", amount: 300, paymentMethod: "PayPay" });
-		expect(await importPayPayCsv(store, csv)).toMatchObject({ created: 0, skipped: 2 });
+		expect(await importPayPayCsv(store, csv)).toMatchObject({
+			created: 0,
+			skipped: 2,
+			message: "PayPayを0件登録しました（2件は登録済み）",
+		});
 
 		// カードのメールが、同じ金額の PayPay の支出を取らない。
 		await importPaymentMail(store, "m", {

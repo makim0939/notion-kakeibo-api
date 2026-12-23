@@ -200,10 +200,13 @@ export async function importPayPayCsv(store: MailImportStore, csv: string): Prom
 		}
 	}
 
+	const recordedCount = result.matched + result.skipped;
+	const [firstOther] = Object.keys(others);
+	const otherCount = Object.values(others).reduce((sum, count) => sum + count, 0);
 	const message = [
-		`PayPay：新しく${result.created}件を登録（登録済み${result.matched + result.skipped}件）`,
-		...(result.remaining > 0 ? [`残り${result.remaining}件。同じファイルをもう一度送ってください。`] : []),
-		...Object.entries(others).map(([type, count]) => `登録しない取引：${type} ${count}件`),
+		`PayPayを${result.created}件登録しました${recordedCount > 0 ? `（${recordedCount}件は登録済み）` : ""}`,
+		...(result.remaining > 0 ? [`残り${result.remaining}件あります。同じファイルをもう一度送ってください`] : []),
+		...(otherCount > 0 ? [`${firstOther}など${otherCount}件は対象外です`] : []),
 	].join("\n");
 	return { ...result, message };
 }

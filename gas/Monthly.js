@@ -8,7 +8,7 @@
 /** 入力画面を返す。 */
 function doGet() {
 	return HtmlService.createHtmlOutputFromFile("monthly")
-		.setTitle("今月の家計簿")
+		.setTitle("月末の入力")
 		.addMetaTag("viewport", "width=device-width, initial-scale=1");
 }
 
@@ -39,8 +39,8 @@ function remindMonthlyInput() {
 	const url = PropertiesService.getScriptProperties().getProperty("WEB_APP_URL");
 	MailApp.sendEmail(
 		Gmail.Users.getProfile("me").emailAddress,
-		`【家計簿】${months}の給料・貯金・投資を入力`,
-		`次の画面で、${months}の金額を入力してください。\n${url}`,
+		`${months}の家計簿の仕上げ`,
+		`次の画面で、${months}の給料・貯金・投資を入力してください。\n${url}`,
 	);
 }
 

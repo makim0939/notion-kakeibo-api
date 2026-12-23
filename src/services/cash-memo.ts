@@ -3,7 +3,7 @@ import { EXPENSE_AMOUNT_MAX, EXPENSE_NAME_MAX_LENGTH } from "../types/expense";
 import { createDescriber, type MailImportStore } from "./mail-import";
 
 /** 何に使ったかを言わずに金額だけ伝えたときの支出名。 */
-export const UNNAMED_CASH = "現金（内容なし）";
+export const UNNAMED_CASH = "現金";
 
 /** 備考に書く見出し。ひとことで登録した支出を表す。 */
 const MEMO_LABEL = "ひとこと";
@@ -82,10 +82,23 @@ function extractDate(text: string, today: string): { date: string | null; rest: 
 		return { date: addDays(today, -days), rest: cut(relative) };
 	}
 
-	const weekday = /^([日月火水木金土])曜日?/.exec(words);
+	const ago = /^(\d{1,2})(日|週間)前/.exec(words);
+	if (ago) {
+		return { date: addDays(today, -Number(ago[1]) * (ago[2] === "日" ? 1 : 7)), rest: cut(ago[0]) };
+	}
+
+	const todayIndex = new Date(`${today}T00:00:00Z`).getUTCDay();
+	// 「日曜大工」のような名前を日付と読まないよう、「日曜」だけのときは後ろに区切りがあるものに限る。
+	const weekday = /^(先週\s*の?\s*)?([日月火水木金土])曜(?:日|(?=[\s の]|$))/.exec(words);
 	if (weekday) {
-		const todayIndex = new Date(`${today}T00:00:00Z`).getUTCDay();
-		return { date: addDays(today, -((todayIndex - WEEKDAYS.indexOf(weekday[1]) + 7) % 7)), rest: cut(weekday[0]) };
+		const index = WEEKDAYS.indexOf(weekday[2]);
+		// 先週は、月曜始まりで1つ前の週。
+		const days = weekday[1] ? ((todayIndex + 6) % 7) + 7 - ((index + 6) % 7) : (todayIndex - index + 7) % 7;
+		return { date: addDays(today, -days), rest: cut(weekday[0]) };
+	}
+
+	if (words.startsWith("先週")) {
+		return { date: addDays(today, -7), rest: cut("先週") };
 	}
 
 	const monthDay = /^(\d{1,2})(?:月|\/)(\d{1,2})日?(?!\d)/.exec(words);
