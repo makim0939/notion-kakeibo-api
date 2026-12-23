@@ -375,6 +375,18 @@ describe("楽天カードアプリの通知", () => {
 			]);
 		});
 
+		it("仮押さえを数えずに取り込んだ過去の速報を送り直しても、増えない", async () => {
+			const { store, rows } = fakeStore([
+				{ name: "A", amount: 4426, note: "速報:a#1" },
+				{ name: "B", amount: 750, note: "速報:a#2" },
+				{ name: "チャージスポット", amount: 165, note: `確定:b#1 ${SPOT}` },
+			]);
+			const charges = [4426, 1980, 750].map((amount) => charge("2026-12-06", amount));
+			const result = await importPaymentMail(store, "a", { kind: "flash", charges });
+			expect(result).toEqual({ created: 0, matched: 1, skipped: 2 });
+			expect(rows[2]).toMatchObject({ name: "チャージスポット", amount: 165 });
+		});
+
 		it("本人が直した行は上書きせず、確定しなければ0円にする", async () => {
 			const { store, rows } = fakeStore();
 			await receive(store, "1,980", "2026/10/01 08:20");

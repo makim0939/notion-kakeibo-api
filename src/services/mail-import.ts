@@ -99,8 +99,12 @@ export async function importPaymentMail(
 
 	const label = KIND_LABEL[kind];
 	const pending: { charge: MailCharge; key: string }[] = [];
+	const isHold = (charge: MailCharge) => charge.amount === HOLD_AMOUNT && (kind === "flash" || kind === "notification");
+	let holdCount = 0;
 	charges.forEach((charge, index) => {
-		const key = `${label}:${mailId}#${index + 1}`;
+		// 仮押さえは別に数える。以前は数えずに取り込んでいたので、混ぜると送り直したときに番号がずれる。
+		holdCount += isHold(charge) ? 1 : 0;
+		const key = `${label}:${mailId}#${isHold(charge) ? `仮${holdCount}` : index + 1 - holdCount}`;
 		if (recorded.some((expense) => expense.note.split(/\s+/).includes(key))) {
 			result.skipped += 1;
 		} else {
@@ -116,7 +120,7 @@ export async function importPaymentMail(
 	const summaryIds = new Map<string, string | null>();
 
 	for (const { charge, key } of pending) {
-		const held = charge.amount === HOLD_AMOUNT && (kind === "flash" || kind === "notification");
+		const held = isHold(charge);
 		const { name, category, note } = held
 			? { ...describe(CHARGING_SPOT), name: HOLD_NAME, note: "" }
 			: describe(charge.merchant);
@@ -244,15 +248,18 @@ function matchCharges(
 ): Map<string, RecordedExpense> {
 	const pairs = pending.flatMap(({ charge, key }) => {
 		const isSpot = charge.merchant !== null && resolveMerchant(charge.merchant).name === CHARGING_SPOT;
-		// 仮押さえの行には見込みの料金が入っているので、金額では比べられない。
+		// 仮押さえと実際の料金は、金額では比べられない。
+		const isSpotPair = (expense: RecordedExpense) =>
+			(isSpot && expense.name === HOLD_NAME) ||
+			(charge.merchant === null && charge.amount === HOLD_AMOUNT && expense.name === CHARGING_SPOT);
 		const isSamePayment = (expense: RecordedExpense) =>
-			expense.name === HOLD_NAME ? isSpot || charge.amount === HOLD_AMOUNT : expense.amount === charge.amount;
+			isSpotPair(expense) || charge.amount === (expense.name === HOLD_NAME ? HOLD_AMOUNT : expense.amount);
 		const allowedFor = (expense: RecordedExpense) => {
 			// 通知は利用した日時が載っていて直後に届くので、同じ日の支出だけを見る。
 			if (label === KIND_LABEL.notification) {
 				return 0;
 			}
-			if (charge.amount % ROUND_AMOUNT_UNIT === 0 || (isSpot && expense.name === HOLD_NAME)) {
+			if (charge.amount % ROUND_AMOUNT_UNIT === 0 || isSpotPair(expense)) {
 				return MATCH_DAYS;
 			}
 			const usedOnRecordedDate = [KIND_LABEL.flash, KIND_LABEL.notification, TAP_LABEL].some((known) =>
