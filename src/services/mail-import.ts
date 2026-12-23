@@ -3,7 +3,7 @@ import { normalizeText } from "../lib/text";
 import type { CategoryHistoryRecord, ExpensePatch, ExpenseRequest, RecordedExpense } from "../types/expense";
 import { EXPENSE_NAME_MAX_LENGTH, UNCATEGORIZED } from "../types/expense";
 import { buildCategoryIndex, decideCategory } from "./category";
-import { resolveMerchant } from "./merchant";
+import { CHARGING_SPOT, resolveMerchant } from "./merchant";
 import type { MailCharge, PaymentMailKind } from "./payment-mail";
 
 /** 店名がまだわからない支出の仮の名前。確定版が届くと店名に置き換わる。 */
@@ -40,10 +40,13 @@ const ROUND_AMOUNT_UNIT = 100;
 const MATCH_DAYS_TO_CONFIRMED = 7;
 
 /**
- * 速報版と利用通知では登録しない金額。1,980円の速報は確定版に現れず、同じ日に充電スポットの数百円が確定する
- * 例が続いたため、仮押さえと推定して除いている。本当の1,980円の買い物は確定版で登録される。
+ * チャージスポットが借りるときに仮押さえする金額。実際の料金は5〜6日後の確定版でわかる。
+ * 2026年10〜12月に確定した1,980円の速報13件のうち、12件が仮押さえ、1件が本当の買い物だった。
+ * 速報の時点では見分けられないので、よくある料金を見込みで入れ、確定版でどちらかに直す。
  */
-const HOLD_AMOUNTS = [1980];
+const HOLD_AMOUNT = 1980;
+const HOLD_ESTIMATE = 275;
+export const HOLD_NAME = "チャージスポット？（仮押さえ1,980円）";
 
 /** 速報版だけが届いたまま、確定版がこの日数より先の利用分まで進んだら、請求されなかったとみなす。 */
 const PENDING_EXPIRES_DAYS = 45;
@@ -82,10 +85,7 @@ export async function importPaymentMail(
 	mail: { kind: ChargeSource; charges: MailCharge[] },
 ): Promise<MailImportResult> {
 	const { kind } = mail;
-	const charges =
-		kind === "flash" || kind === "notification"
-			? mail.charges.filter((charge) => !HOLD_AMOUNTS.includes(charge.amount))
-			: mail.charges;
+	const { charges } = mail;
 	const result: MailImportResult = { created: 0, matched: 0, skipped: 0 };
 	if (charges.length === 0) {
 		return result;
@@ -116,12 +116,16 @@ export async function importPaymentMail(
 	const summaryIds = new Map<string, string | null>();
 
 	for (const { charge, key } of pending) {
-		const { name, category, note } = describe(charge.merchant);
+		const held = charge.amount === HOLD_AMOUNT && (kind === "flash" || kind === "notification");
+		const { name, category, note } = held
+			? { ...describe(CHARGING_SPOT), name: HOLD_NAME, note: "" }
+			: describe(charge.merchant);
 		const expense = matches.get(key);
 
 		if (expense) {
 			// 名前やカテゴリは、仮の名前のままのときだけ埋める。本人が書いたものは変えない。
 			await store.updateExpensePage(expense.pageId, {
+				...(expense.name === HOLD_NAME && !held ? { name, category, amount: charge.amount } : {}),
 				...(expense.name === PENDING_NAME && name !== PENDING_NAME ? { name } : {}),
 				...(expense.name === PENDING_NAME && expense.category === UNCATEGORIZED ? { category } : {}),
 				note: [expense.note, `${key}${note}`].filter(Boolean).join("\n"),
@@ -135,7 +139,14 @@ export async function importPaymentMail(
 			summaryIds.set(month, await store.fetchSummaryIdByDate(new Date(`${charge.date}T00:00:00Z`)));
 		}
 		await store.createExpensePage(
-			{ name, category, amount: charge.amount, date: charge.date, paymentMethod: "カード", note: `${key}${note}` },
+			{
+				name,
+				category,
+				amount: held ? HOLD_ESTIMATE : charge.amount,
+				date: charge.date,
+				paymentMethod: "カード",
+				note: `${key}${note}`,
+			},
 			summaryIds.get(month) ?? null,
 		);
 		result.created += 1;
@@ -204,17 +215,18 @@ async function createDescriber(store: MailImportStore) {
  * 過去分をまとめて取り込むときに、確定版を処理する前の速報まで期限切れになる。
  */
 export async function expirePendingExpenses(store: MailImportStore, confirmedUntil: string): Promise<number> {
-	const stale = await store.queryRecordedExpenses(
-		addDays(confirmedUntil, -PENDING_EXPIRES_DAYS * 2),
-		addDays(confirmedUntil, -PENDING_EXPIRES_DAYS),
-		PENDING_NAME,
-	);
+	const from = addDays(confirmedUntil, -PENDING_EXPIRES_DAYS * 2);
+	const toExclusive = addDays(confirmedUntil, -PENDING_EXPIRES_DAYS);
+	const stale = [
+		...(await store.queryRecordedExpenses(from, toExclusive, PENDING_NAME)),
+		...(await store.queryRecordedExpenses(from, toExclusive, HOLD_NAME)),
+	];
 
 	for (const expense of stale) {
 		await store.updateExpensePage(expense.pageId, {
 			name: EXPIRED_NAME,
 			amount: 0,
-			note: `${expense.note}\n速報時の金額 ${expense.amount}円`,
+			note: `${expense.note}\n速報時の金額 ${expense.name === HOLD_NAME ? HOLD_AMOUNT : expense.amount}円`,
 		});
 	}
 	return stale.length;
@@ -223,6 +235,7 @@ export async function expirePendingExpenses(store: MailImportStore, confirmedUnt
 /**
  * 明細と登録済みの支出を1対1で結びつける。
  * 同じ金額が並ぶとき（Suica のチャージなど）に取り違えないよう、日付の近い組から確定させる。
+ * 仮押さえの行を1,980円の買い物が先に取らないよう、チャージスポットの明細はさらに先に見る。
  */
 function matchCharges(
 	pending: { charge: MailCharge; key: string }[],
@@ -230,12 +243,16 @@ function matchCharges(
 	label: string,
 ): Map<string, RecordedExpense> {
 	const pairs = pending.flatMap(({ charge, key }) => {
+		const isSpot = charge.merchant !== null && resolveMerchant(charge.merchant).name === CHARGING_SPOT;
+		// 仮押さえの行には見込みの料金が入っているので、金額では比べられない。
+		const isSamePayment = (expense: RecordedExpense) =>
+			expense.name === HOLD_NAME ? isSpot || charge.amount === HOLD_AMOUNT : expense.amount === charge.amount;
 		const allowedFor = (expense: RecordedExpense) => {
 			// 通知は利用した日時が載っていて直後に届くので、同じ日の支出だけを見る。
 			if (label === KIND_LABEL.notification) {
 				return 0;
 			}
-			if (charge.amount % ROUND_AMOUNT_UNIT === 0) {
+			if (charge.amount % ROUND_AMOUNT_UNIT === 0 || (isSpot && expense.name === HOLD_NAME)) {
 				return MATCH_DAYS;
 			}
 			const usedOnRecordedDate = [KIND_LABEL.flash, KIND_LABEL.notification, TAP_LABEL].some((known) =>
@@ -246,18 +263,18 @@ function matchCharges(
 		return recorded
 			.filter(
 				(expense) =>
-					expense.amount === charge.amount &&
+					isSamePayment(expense) &&
 					expense.paymentMethod !== "現金" &&
 					// 同じ種類のメールと結びついた支出は、別の支払い。
 					!expense.note.includes(`${label}:`) &&
 					daysBetween(expense.date, charge.date) <= allowedFor(expense),
 			)
-			.map((expense) => ({ key, expense, distance: daysBetween(expense.date, charge.date) }));
+			.map((expense) => ({ key, expense, isSpot, distance: daysBetween(expense.date, charge.date) }));
 	});
 
 	const matches = new Map<string, RecordedExpense>();
 	const used = new Set<string>();
-	for (const { key, expense } of pairs.sort((a, b) => a.distance - b.distance)) {
+	for (const { key, expense } of pairs.sort((a, b) => Number(b.isSpot) - Number(a.isSpot) || a.distance - b.distance)) {
 		if (!matches.has(key) && !used.has(expense.pageId)) {
 			matches.set(key, expense);
 			used.add(expense.pageId);

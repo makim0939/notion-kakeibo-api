@@ -1,6 +1,9 @@
 import { normalizeText } from "../lib/text";
 import type { ExpenseCategory } from "../types/expense";
 
+/** 充電器レンタルの支出名。仮押さえの照合にも使う。 */
+export const CHARGING_SPOT = "チャージスポット";
+
 type MerchantRule = {
 	/** 利用先にこのどれかが含まれていれば当たり。表記ゆれは foldKana で吸収する。 */
 	keywords: string[];
@@ -41,7 +44,7 @@ const MERCHANT_RULES: MerchantRule[] = [
 	{ keywords: ["ディーエムエム"], name: "DMMTV", category: "遊び費" },
 	{ keywords: ["TOHOシネマズ"], name: "TOHOシネマズ", category: "遊び費" },
 	{ keywords: ["nintendo"], name: "Nintendo", category: "遊び費" },
-	{ keywords: ["インフォリッチ"], name: "チャージスポット", category: "遊び費" },
+	{ keywords: ["インフォリッチ", CHARGING_SPOT], name: CHARGING_SPOT, category: "遊び費" },
 	{ keywords: ["anthropic", "claude"], name: "Claude", category: "仕事勉強費" },
 	{ keywords: ["ゾゾタウン", "zozo"], name: "ZOZOTOWN", category: "生活費" },
 ];

@@ -4,6 +4,7 @@ import type { MailImportStore } from "../src/services/mail-import";
 import {
 	EXPIRED_NAME,
 	expirePendingExpenses,
+	HOLD_NAME,
 	importPaymentMail,
 	importTap,
 	PENDING_NAME,
@@ -235,12 +236,6 @@ describe("importPaymentMail", () => {
 		expect(rows[0]).toMatchObject({ name: "ZOZOTOWN", category: "遊び費" });
 	});
 
-	it("充電スポットの仮押さえは、速報版では登録しない", async () => {
-		const { store, rows } = fakeStore();
-		await importPaymentMail(store, "a", { kind: "flash", charges: [charge("2026-12-19", 1980)] });
-		expect(rows).toHaveLength(0);
-	});
-
 	it("確定しないまま45日を過ぎた仮の支出は0円にし、元の金額を残す", async () => {
 		const { store, rows } = fakeStore([
 			{ name: PENDING_NAME, amount: 5000, date: "2026-11-01", note: "速報:a#1" },
@@ -340,10 +335,57 @@ describe("楽天カードアプリの通知", () => {
 		expect(rows.map((row) => row.name)).toEqual(["モバスイ チャージ", "モバスイ チャージ"]);
 	});
 
-	it("別の日の同額の支出には結びつけず、仮押さえの金額は登録しない", async () => {
+	it("別の日の同額の支出には結びつけない", async () => {
 		const { store, rows } = fakeStore([{ amount: 1000, date: "2026-12-05" }]);
 		await receive(store, "1,000", "2026/12/06 08:10");
-		await receive(store, "1,980", "2026/12/06 08:20");
 		expect(rows).toHaveLength(2);
+	});
+
+	describe("1,980円の仮押さえ", () => {
+		const SPOT = "ｶﾌﾞｼｷｶﾞｲｼﾔｲﾝﾌｵﾘﾂﾁ";
+		const confirm = (store: MailImportStore, id: string, ...charges: ReturnType<typeof charge>[]) =>
+			importPaymentMail(store, id, { kind: "confirmed", charges });
+
+		it("同じ日に2回借りても、見込みで登録してから実際の料金に直す", async () => {
+			const { store, rows } = fakeStore();
+			await receive(store, "1,980", "2026/12/06 08:20");
+			await receive(store, "1,980", "2026/12/06 19:05");
+			expect(rows[0]).toMatchObject({ name: HOLD_NAME, amount: 275, category: "遊び費" });
+
+			const held = [charge("2026-12-06", 1980), charge("2026-12-06", 1980)];
+			await importPaymentMail(store, "a", { kind: "flash", charges: held });
+			await confirm(store, "b", charge("2026-12-06", 165, SPOT), charge("2026-12-06", 385, SPOT));
+			expect(rows.map(({ name, amount }) => [name, amount])).toEqual([
+				["チャージスポット", 165],
+				["チャージスポット", 385],
+			]);
+		});
+
+		it("本当の1,980円の買い物は、店名・カテゴリ・金額を確定版で直す", async () => {
+			const { store, rows } = fakeStore();
+			await importPaymentMail(store, "a", {
+				kind: "flash",
+				charges: [charge("2026-12-02", 1980), charge("2026-12-04", 1980)],
+			});
+			// 買い物の計上日は、別の日の仮押さえと重なることがある。
+			await confirm(store, "b", charge("2026-12-04", 1980, "ﾛ-ｿﾝ"), charge("2026-12-04", 275, SPOT));
+			expect(rows.map(({ name, amount, category }) => [name, amount, category])).toEqual([
+				["ローソン", 1980, "日用・食費"],
+				["チャージスポット", 275, "遊び費"],
+			]);
+		});
+
+		it("本人が直した行は上書きせず、確定しなければ0円にする", async () => {
+			const { store, rows } = fakeStore();
+			await receive(store, "1,980", "2026/10/01 08:20");
+			await receive(store, "1,980", "2026/12/06 08:20");
+			Object.assign(rows[1], { name: "ランチ", amount: 1980 });
+			await confirm(store, "b", charge("2026-12-06", 1980, "ﾛ-ｿﾝ"));
+			await expirePendingExpenses(store, "2026-12-06");
+			expect(rows).toHaveLength(2);
+			expect(rows[0]).toMatchObject({ name: EXPIRED_NAME, amount: 0 });
+			expect(rows[0].note).toContain("1980円");
+			expect(rows[1].name).toBe("ランチ");
+		});
 	});
 });
