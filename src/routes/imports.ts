@@ -3,9 +3,11 @@ import type { AppEnv } from "../env";
 import { log } from "../lib/log";
 import { buildErrorBody, toFieldErrors } from "../lib/response";
 import { apiKeyAuth } from "../middleware/auth";
+import { parseCardNotification } from "../services/card-notification";
 import { expirePendingExpenses, importPaymentMail, importTap } from "../services/mail-import";
 import { PaymentMailFormatError, parsePaymentMail } from "../services/payment-mail";
 import { createNotionServiceFromEnv } from "../services/summary-refresh";
+import { cardNotificationSchema } from "../validators/card-notification";
 import { paymentMailSchema } from "../validators/payment-mail";
 import { tapSchema } from "../validators/tap";
 
@@ -34,6 +36,50 @@ importsRoute.post("/tap", async (c) => {
 	const status = await importTap(createNotionServiceFromEnv(c.env), input.data);
 	log("info", "tap_imported", { requestId, status, hasMerchant: input.data.merchant !== null });
 	return c.json({ success: true, status });
+});
+
+/** 楽天カードアプリの通知を1件受け取り、利用直後に金額と日付を登録する。店名はあとから届くメールで埋まる。 */
+importsRoute.post("/notification", async (c) => {
+	const requestId = c.get("requestId");
+
+	const body = await c.req.json().catch(() => undefined);
+	if (body === undefined) {
+		return c.json(buildErrorBody("invalid_json", "リクエストボディが JSON として解釈できません。", requestId), 400);
+	}
+
+	const input = cardNotificationSchema.safeParse(body);
+	if (!input.success) {
+		const errors = toFieldErrors(input.error);
+		return c.json(
+			buildErrorBody("validation_error", errors[0]?.message ?? "リクエストが不正です。", requestId, errors),
+			400,
+		);
+	}
+
+	try {
+		const notification = parseCardNotification(input.data);
+		if (notification === null) {
+			return c.json({ success: true, status: "ignored" });
+		}
+
+		const { id, charges } = notification;
+		const result = await importPaymentMail(createNotionServiceFromEnv(c.env), id, { kind: "notification", charges });
+		log("info", "card_notification_imported", { requestId, ...result });
+		return c.json({ success: true, status: "imported", ...result });
+	} catch (error) {
+		if (!(error instanceof PaymentMailFormatError)) {
+			throw error;
+		}
+		log("error", "card_notification_unreadable", { requestId, reason: error.message });
+		return c.json(
+			buildErrorBody(
+				"unreadable_notification",
+				"通知を読み取れませんでした。文面が変わった可能性があります。",
+				requestId,
+			),
+			422,
+		);
+	}
 });
 
 /** 決済メールを1通受け取り、明細を家計簿に反映する。同じメールを何度送っても増えない。 */

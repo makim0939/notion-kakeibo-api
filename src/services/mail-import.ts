@@ -4,13 +4,21 @@ import type { CategoryHistoryRecord, ExpensePatch, ExpenseRequest, RecordedExpen
 import { EXPENSE_NAME_MAX_LENGTH, UNCATEGORIZED } from "../types/expense";
 import { buildCategoryIndex, decideCategory } from "./category";
 import { resolveMerchant } from "./merchant";
-import type { MailCharge, ParsedPaymentMail, PaymentMailKind } from "./payment-mail";
+import type { MailCharge, PaymentMailKind } from "./payment-mail";
 
 /** 店名がまだわからない支出の仮の名前。確定版が届くと店名に置き換わる。 */
 export const PENDING_NAME = "楽天カード（店名待ち）";
 
-/** 備考に書く照合キーの見出し。どの種類のメールと結びついた支出かを表す。 */
-const KIND_LABEL: Record<PaymentMailKind, string> = { confirmed: "確定", flash: "速報", suica: "Suica" };
+/** 明細の出どころ。notification は楽天カードアプリの利用通知。 */
+type ChargeSource = PaymentMailKind | "notification";
+
+/** 備考に書く照合キーの見出し。どの出どころと結びついた支出かを表す。 */
+const KIND_LABEL: Record<ChargeSource, string> = {
+	confirmed: "確定",
+	flash: "速報",
+	suica: "Suica",
+	notification: "通知",
+};
 
 /** タッチ決済の直後に登録した支出の、照合キーの見出し。後ろに受信時刻（UNIX 秒）が続く。 */
 const TAP_LABEL = "タッチ";
@@ -32,7 +40,7 @@ const ROUND_AMOUNT_UNIT = 100;
 const MATCH_DAYS_TO_CONFIRMED = 7;
 
 /**
- * 速報版では登録しない金額。1,980円の速報は確定版に現れず、同じ日に充電スポットの数百円が確定する
+ * 速報版と利用通知では登録しない金額。1,980円の速報は確定版に現れず、同じ日に充電スポットの数百円が確定する
  * 例が続いたため、仮押さえと推定して除いている。本当の1,980円の買い物は確定版で登録される。
  */
 const HOLD_AMOUNTS = [1980];
@@ -62,20 +70,22 @@ export type MailImportResult = {
 };
 
 /**
- * メール1通ぶんの明細を家計簿に反映する。
+ * メールまたは通知1件ぶんの明細を家計簿に反映する。
  *
- * 1回の支払いは、手入力・タッチ決済・Suica・速報版・確定版として何度も現れる。
+ * 1回の支払いは、手入力・タッチ決済・利用通知・Suica・速報版・確定版として何度も現れる。
  * 金額と日付が合う登録済みの支出があればそれに結びつけ、なければ新しく登録する。
  * どのメールの何件目かを備考に残すので、途中で失敗しても同じメールを送り直せばよい。
  */
 export async function importPaymentMail(
 	store: MailImportStore,
 	mailId: string,
-	mail: ParsedPaymentMail,
+	mail: { kind: ChargeSource; charges: MailCharge[] },
 ): Promise<MailImportResult> {
 	const { kind } = mail;
 	const charges =
-		kind === "flash" ? mail.charges.filter((charge) => !HOLD_AMOUNTS.includes(charge.amount)) : mail.charges;
+		kind === "flash" || kind === "notification"
+			? mail.charges.filter((charge) => !HOLD_AMOUNTS.includes(charge.amount))
+			: mail.charges;
 	const result: MailImportResult = { created: 0, matched: 0, skipped: 0 };
 	if (charges.length === 0) {
 		return result;
@@ -221,10 +231,16 @@ function matchCharges(
 ): Map<string, RecordedExpense> {
 	const pairs = pending.flatMap(({ charge, key }) => {
 		const allowedFor = (expense: RecordedExpense) => {
+			// 通知は利用した日時が載っていて直後に届くので、同じ日の支出だけを見る。
+			if (label === KIND_LABEL.notification) {
+				return 0;
+			}
 			if (charge.amount % ROUND_AMOUNT_UNIT === 0) {
 				return MATCH_DAYS;
 			}
-			const usedOnRecordedDate = [KIND_LABEL.flash, TAP_LABEL].some((known) => expense.note.includes(`${known}:`));
+			const usedOnRecordedDate = [KIND_LABEL.flash, KIND_LABEL.notification, TAP_LABEL].some((known) =>
+				expense.note.includes(`${known}:`),
+			);
 			return label === KIND_LABEL.confirmed && usedOnRecordedDate ? MATCH_DAYS_TO_CONFIRMED : MATCH_DAYS_ODD_AMOUNT;
 		};
 		return recorded

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseCardNotification } from "../src/services/card-notification";
 import type { MailImportStore } from "../src/services/mail-import";
 import {
 	EXPIRED_NAME,
@@ -294,5 +295,55 @@ describe("importTap", () => {
 		expect(tapSchema.parse({ amount: "JP¥1,200", merchant: " " })).toEqual({ amount: 1200, merchant: null });
 		expect(tapSchema.parse({ amount: "￥338" })).toEqual({ amount: 338, merchant: null });
 		expect(tapSchema.safeParse({ amount: "$12" }).success).toBe(false);
+	});
+});
+
+describe("楽天カードアプリの通知", () => {
+	const used = (amount: string, at: string) => ({
+		title: "カードのご利用がありました",
+		body: `金額：${amount}円\n日時：${at}\nカード：楽天カード（Visa）`,
+	});
+	const receive = async (store: MailImportStore, amount: string, at: string) => {
+		const parsed = parseCardNotification(used(amount, at));
+		if (parsed === null) throw new Error("ignored");
+		return importPaymentMail(store, parsed.id, { kind: "notification", charges: parsed.charges });
+	};
+
+	it("金額と日時を読み、宣伝は無視し、読めない利用通知はエラーにする", () => {
+		expect(parseCardNotification(used("42,000", "2026/12/06 9:36"))).toEqual({
+			id: "202612060936-42000",
+			charges: [{ date: "2026-12-06", merchant: null, amount: 42000 }],
+		});
+		expect(parseCardNotification({ title: "会員のあなたへ", body: "エントリーで1ポイント" })).toBeNull();
+		expect(() => parseCardNotification({ title: "カードのご利用がありました", body: "" })).toThrow(
+			PaymentMailFormatError,
+		);
+	});
+
+	it("直後に仮登録し、速報版・確定版では増えずに店名が入る", async () => {
+		const { store, rows } = fakeStore();
+		expect(await receive(store, "928", "2026/12/06 13:11")).toMatchObject({ created: 1 });
+		expect(await receive(store, "928", "2026/12/06 13:11")).toMatchObject({ created: 0, skipped: 1 });
+		await importPaymentMail(store, "a", { kind: "flash", charges: [charge("2026-12-06", 928)] });
+		await importPaymentMail(store, "b", { kind: "confirmed", charges: [charge("2026-12-11", 928, "ﾛ-ｿﾝ")] });
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ name: "ローソン", category: "日用・食費", date: "2026-12-06" });
+	});
+
+	it("Suica のメールとはどちらが先でも1件になり、同じ日の2回のチャージは2件になる", async () => {
+		const { store, rows } = fakeStore();
+		const suica = { kind: "suica" as const, charges: [charge("2026-12-06", 1000, "Suicaチャージ")] };
+		await receive(store, "1,000", "2026/12/06 08:10");
+		await importPaymentMail(store, "s1", suica);
+		await importPaymentMail(store, "s2", suica);
+		await receive(store, "1,000", "2026/12/06 20:48");
+		expect(rows.map((row) => row.name)).toEqual(["モバスイ チャージ", "モバスイ チャージ"]);
+	});
+
+	it("別の日の同額の支出には結びつけず、仮押さえの金額は登録しない", async () => {
+		const { store, rows } = fakeStore([{ amount: 1000, date: "2026-12-05" }]);
+		await receive(store, "1,000", "2026/12/06 08:10");
+		await receive(store, "1,980", "2026/12/06 08:20");
+		expect(rows).toHaveLength(2);
 	});
 });
