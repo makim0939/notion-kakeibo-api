@@ -1,5 +1,5 @@
 import type { BlockObjectRequest, PageObjectResponse, QueryDataSourceResponse } from "@notionhq/client";
-import { APIErrorCode, Client, isNotionClientError } from "@notionhq/client";
+import { Client } from "@notionhq/client";
 import { monthRange } from "../lib/date";
 import { describeError, log } from "../lib/log";
 import type {
@@ -112,6 +112,7 @@ export function createNotionService(config: NotionServiceConfig) {
 			linkExpensesToSummary(notion, dataSourceId, month, summaryPageId),
 		updateExpenseViewForMonth: (summaryPageId: string, month: string) =>
 			updateExpenseViewForMonth(notion, dataSourceId, summaryPageId, month),
+		focusViewOnMonth: (viewId: string, month: string) => focusViewOnMonth(notion, viewId, month),
 		querySummaryPageIds: (from: string, toExclusive: string) =>
 			querySummaryPageIds(notion, summaryDataSourceId, from, toExclusive),
 		querySummaryPageLinks: (from: string, toExclusive: string) =>
@@ -140,23 +141,9 @@ export function createNotionService(config: NotionServiceConfig) {
 
 /** 自動取り込みの照合キーを書く列。本人のメモと混ざらないよう「備考」とは分けている。 */
 const NOTE_PROPERTY = "照合キー";
-/** 列名を変えるまでの間、照合キーを書いている列。 */
-const LEGACY_NOTE_PROPERTY = "備考";
-
-/** 照合キーの列名が変わる前でも後でも書けるようにする。存在しない列名は、何も書かれずにエラーになる。 */
-async function withNoteProperty<T>(write: (property: string) => Promise<T>): Promise<T> {
-	try {
-		return await write(NOTE_PROPERTY);
-	} catch (error) {
-		if (!isNotionClientError(error) || error.code !== APIErrorCode.ValidationError) {
-			throw error;
-		}
-		return write(LEGACY_NOTE_PROPERTY);
-	}
-}
 
 function noteOf(properties: PageObjectResponse["properties"]): string | null {
-	const note = properties[NOTE_PROPERTY] ?? properties[LEGACY_NOTE_PROPERTY];
+	const note = properties[NOTE_PROPERTY];
 	return note?.type === "rich_text" ? note.rich_text.map((part) => part.plain_text).join("") : null;
 }
 
@@ -168,42 +155,37 @@ export async function createExpensePage(
 	expense: ExpenseRequest,
 	summaryPageId: string | null,
 ): Promise<NotionCreatePageResponse> {
-	const create = (noteProperty: string) =>
-		notion.pages.create({
-			parent: {
-				database_id: databaseId,
+	const response = await notion.pages.create({
+		parent: {
+			database_id: databaseId,
+		},
+		properties: {
+			名前: {
+				title: [{ text: { content: expense.name } }],
 			},
-			properties: {
-				名前: {
-					title: [{ text: { content: expense.name } }],
-				},
-				金額: { number: expense.amount },
-				支払い方法: { select: { name: expense.paymentMethod } },
-				購入日: { date: { start: expense.date } },
-				カテゴリ: { select: { name: expense.category ?? UNCATEGORIZED } },
-				...(expense.note ? { [noteProperty]: richTextOf(expense.note) } : {}),
-				...(summaryPageId ? { 月次サマリ: { relation: [{ id: summaryPageId }] } } : {}),
-			},
-		});
-	const response = await (expense.note ? withNoteProperty(create) : create(NOTE_PROPERTY));
+			金額: { number: expense.amount },
+			支払い方法: { select: { name: expense.paymentMethod } },
+			購入日: { date: { start: expense.date } },
+			カテゴリ: { select: { name: expense.category ?? UNCATEGORIZED } },
+			...(expense.note ? { [NOTE_PROPERTY]: richTextOf(expense.note) } : {}),
+			...(summaryPageId ? { 月次サマリ: { relation: [{ id: summaryPageId }] } } : {}),
+		},
+	});
 
 	return { id: response.id, url: "url" in response ? response.url : null };
 }
 
 /** 登録済みの支出を書き換える。指定しなかった項目には触れない。 */
 export async function updateExpensePage(notion: Client, pageId: string, patch: ExpensePatch): Promise<void> {
-	const { note } = patch;
-	const update = (noteProperty: string) =>
-		notion.pages.update({
-			page_id: pageId,
-			properties: {
-				...(patch.name === undefined ? {} : { 名前: { title: [{ text: { content: patch.name } }] } }),
-				...(patch.amount === undefined ? {} : { 金額: { number: patch.amount } }),
-				...(patch.category === undefined ? {} : { カテゴリ: { select: { name: patch.category } } }),
-				...(note === undefined ? {} : { [noteProperty]: richTextOf(note) }),
-			},
-		});
-	await (note === undefined ? update(NOTE_PROPERTY) : withNoteProperty(update));
+	await notion.pages.update({
+		page_id: pageId,
+		properties: {
+			...(patch.name === undefined ? {} : { 名前: { title: [{ text: { content: patch.name } }] } }),
+			...(patch.amount === undefined ? {} : { 金額: { number: patch.amount } }),
+			...(patch.category === undefined ? {} : { カテゴリ: { select: { name: patch.category } } }),
+			...(patch.note === undefined ? {} : { [NOTE_PROPERTY]: richTextOf(patch.note) }),
+		},
+	});
 }
 
 /**
@@ -1168,20 +1150,35 @@ export async function updateExpenseViewForMonth(
 	}
 
 	for (const view of stale) {
-		await notion.views.update({
-			view_id: view.id,
-			// SDK の ViewFilterRequest は空オブジェクト型で、実際に受け付ける
-			// データソースクエリと同じ形を表現できていないため、ここだけ型を通す。
-			filter: {
-				and: [
-					{ property: "購入日", date: { on_or_after: start } },
-					{ property: "購入日", date: { before: endExclusive } },
-				],
-			} as unknown as Record<string, never>,
-		});
+		await setViewMonth(notion, view.id, start, endExclusive);
 	}
 
 	return "updated";
+}
+
+/** 決まったビュー1つを、指定月の支出だけに絞る。Notion の相対日付には「先月」がないため、月が変わるたびに書き換える。 */
+async function focusViewOnMonth(notion: Client, viewId: string, month: string): Promise<ExpenseViewStatus> {
+	const { start, endExclusive } = monthRange(month);
+	const view = await notion.views.retrieve({ view_id: viewId });
+	if (viewCoversMonth("filter" in view ? view.filter : null, start, endExclusive)) {
+		return "unchanged";
+	}
+	await setViewMonth(notion, viewId, start, endExclusive);
+	return "updated";
+}
+
+async function setViewMonth(notion: Client, viewId: string, start: string, endExclusive: string): Promise<void> {
+	await notion.views.update({
+		view_id: viewId,
+		// SDK の ViewFilterRequest は空オブジェクト型で、実際に受け付ける
+		// データソースクエリと同じ形を表現できていないため、ここだけ型を通す。
+		filter: {
+			and: [
+				{ property: "購入日", date: { on_or_after: start } },
+				{ property: "購入日", date: { before: endExclusive } },
+			],
+		} as unknown as Record<string, never>,
+	});
 }
 
 /**

@@ -1,6 +1,7 @@
 import { APIResponseError, isNotionClientError, RequestTimeoutError } from "@notionhq/client";
 import { Hono } from "hono";
 import type { AppEnv, Bindings } from "./env";
+import { currentMonthInJst, previousMonth } from "./lib/date";
 import { describeError, log } from "./lib/log";
 import { buildErrorBody } from "./lib/response";
 import { apiKeyAuth } from "./middleware/auth";
@@ -91,6 +92,7 @@ async function runUpkeep(event: ScheduledController, env: Bindings) {
 			categorized = await categorizeLearnedExpenses(notionService);
 		}
 		log("info", "upkeep_cron", { cron: event.cron, ...result, categorized });
+		await notionService.focusViewOnMonth(env.NOTION_LAST_MONTH_VIEW_ID, previousMonth(currentMonthInJst()));
 	} catch (error) {
 		log("error", "upkeep_cron_failed", { cron: event.cron, ...describeError(error) });
 	}
