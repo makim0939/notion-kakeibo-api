@@ -13,7 +13,7 @@ import {
  * 記号・区切り・全角数字を落としてから数値として検証する。
  * 返金の記録に使えるよう負の値は許容し、0 と小数だけを弾く。
  */
-const amountSchema = z.preprocess(
+export const amountSchema = z.preprocess(
 	(value) => {
 		if (typeof value !== "string") {
 			return value;
@@ -21,6 +21,7 @@ const amountSchema = z.preprocess(
 
 		const normalized = value
 			.normalize("NFKC")
+			.replace(/^(JPY|JP(?=¥))/i, "")
 			.replace(/[¥￥,\s]/g, "")
 			.replace(/円$/, "");
 

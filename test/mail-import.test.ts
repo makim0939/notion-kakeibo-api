@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { MailImportStore } from "../src/services/mail-import";
-import { EXPIRED_NAME, expirePendingExpenses, importPaymentMail, PENDING_NAME } from "../src/services/mail-import";
+import {
+	EXPIRED_NAME,
+	expirePendingExpenses,
+	importPaymentMail,
+	importTap,
+	PENDING_NAME,
+} from "../src/services/mail-import";
 import { resolveMerchant } from "../src/services/merchant";
 import { PaymentMailFormatError, parsePaymentMail } from "../src/services/payment-mail";
 import type { CategoryHistoryRecord, RecordedExpense } from "../src/types/expense";
+import { tapSchema } from "../src/validators/tap";
 
 const CARD = "楽天カード株式会社 <info@mail.rakuten-card.co.jp>";
 const PAY = "楽天ペイ <no-reply@mail.pay.rakuten.co.jp>";
@@ -242,5 +249,50 @@ describe("importPaymentMail", () => {
 		expect(await expirePendingExpenses(store, "2026-12-22")).toBe(1);
 		expect(rows.map((expense) => expense.amount)).toEqual([0, 5000, 5000]);
 		expect(rows[0]).toMatchObject({ name: EXPIRED_NAME, note: "速報:a#1\n速報時の金額 5000円" });
+	});
+});
+
+describe("importTap", () => {
+	// 日本時間の 2026-12-06 23:59:30。
+	const paidAt = new Date("2026-12-06T14:59:30Z");
+	const later = (seconds: number) => new Date(paidAt.getTime() + seconds * 1000);
+
+	it("直後に店名とカテゴリつきで登録し、あとから届くメールでは増えない", async () => {
+		const { store, rows } = fakeStore();
+		expect(await importTap(store, { amount: 338, merchant: "セブン-イレブン" }, paidAt)).toBe("created");
+		expect(rows[0]).toMatchObject({ name: "セブンイレブン", category: "日用・食費", date: "2026-12-06" });
+
+		await importPaymentMail(store, "a", { kind: "flash", charges: [charge("2026-12-06", 338)] });
+		await importPaymentMail(store, "b", { kind: "confirmed", charges: [charge("2026-12-11", 338, "ｾﾌﾞﾝ-ｲﾚﾌﾞﾝ")] });
+		expect(rows).toHaveLength(1);
+		expect(rows[0].name).toBe("セブンイレブン");
+	});
+
+	it("店名が渡らなければ店名待ちにし、確定版で埋める", async () => {
+		const { store, rows } = fakeStore();
+		await importTap(store, { amount: 338, merchant: null }, paidAt);
+		expect(rows[0].name).toBe(PENDING_NAME);
+		await importPaymentMail(store, "b", { kind: "confirmed", charges: [charge("2026-12-11", 338, "ﾛ-ｿﾝ")] });
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ name: "ローソン", category: "日用・食費" });
+	});
+
+	it("日付をまたいだ送り直しは増やさず、時間をあけた同額の支払いは別に登録する", async () => {
+		const { store, rows } = fakeStore();
+		const tap = { amount: 150, merchant: "ローソン" };
+		await importTap(store, tap, paidAt);
+		expect(await importTap(store, tap, later(60))).toBe("skipped");
+		expect(await importTap(store, tap, later(600))).toBe("created");
+		expect(rows).toHaveLength(2);
+
+		const both = [charge("2026-12-06", 150), charge("2026-12-07", 150)];
+		await importPaymentMail(store, "a", { kind: "flash", charges: both });
+		expect(rows).toHaveLength(2);
+	});
+
+	it("ショートカットが渡す金額の書き方を読み、外貨は受け付けない", () => {
+		expect(tapSchema.parse({ amount: "JP¥1,200", merchant: " " })).toEqual({ amount: 1200, merchant: null });
+		expect(tapSchema.parse({ amount: "￥338" })).toEqual({ amount: 338, merchant: null });
+		expect(tapSchema.safeParse({ amount: "$12" }).success).toBe(false);
 	});
 });

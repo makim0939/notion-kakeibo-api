@@ -3,14 +3,38 @@ import type { AppEnv } from "../env";
 import { log } from "../lib/log";
 import { buildErrorBody, toFieldErrors } from "../lib/response";
 import { apiKeyAuth } from "../middleware/auth";
-import { expirePendingExpenses, importPaymentMail } from "../services/mail-import";
+import { expirePendingExpenses, importPaymentMail, importTap } from "../services/mail-import";
 import { PaymentMailFormatError, parsePaymentMail } from "../services/payment-mail";
 import { createNotionServiceFromEnv } from "../services/summary-refresh";
 import { paymentMailSchema } from "../validators/payment-mail";
+import { tapSchema } from "../validators/tap";
 
 export const importsRoute = new Hono<AppEnv>();
 
 importsRoute.use("*", apiKeyAuth);
+
+/** タッチ決済を1件受け取り、支払った直後に登録する。 */
+importsRoute.post("/tap", async (c) => {
+	const requestId = c.get("requestId");
+
+	const body = await c.req.json().catch(() => undefined);
+	if (body === undefined) {
+		return c.json(buildErrorBody("invalid_json", "リクエストボディが JSON として解釈できません。", requestId), 400);
+	}
+
+	const input = tapSchema.safeParse(body);
+	if (!input.success) {
+		const errors = toFieldErrors(input.error);
+		return c.json(
+			buildErrorBody("validation_error", errors[0]?.message ?? "リクエストが不正です。", requestId, errors),
+			400,
+		);
+	}
+
+	const status = await importTap(createNotionServiceFromEnv(c.env), input.data);
+	log("info", "tap_imported", { requestId, status, hasMerchant: input.data.merchant !== null });
+	return c.json({ success: true, status });
+});
 
 /** 決済メールを1通受け取り、明細を家計簿に反映する。同じメールを何度送っても増えない。 */
 importsRoute.post("/mail", async (c) => {
