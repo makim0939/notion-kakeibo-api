@@ -5,6 +5,7 @@
 export const SUMMARY_PROPERTY = {
 	title: "名前",
 	date: "日付",
+	previousSummary: "前月サマリ",
 	totalAssets: "💰総資産",
 	previousTotalAssets: "前月の総資産",
 	savings: "🌰貯金資産",

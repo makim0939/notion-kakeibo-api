@@ -8,7 +8,8 @@ import { requestContext } from "./middleware/request-context";
 import { expensesRoute } from "./routes/expenses";
 import { importsRoute } from "./routes/imports";
 import { summaryRoute } from "./routes/summary";
-import { createNotionServiceFromEnv, refreshRecentSummaries } from "./services/summary-refresh";
+import { runMonthlyUpkeep } from "./services/monthly-upkeep";
+import { createNotionServiceFromEnv, refreshRecentSummaries, refreshSummaryPage } from "./services/summary-refresh";
 import { EXPENSE_CATEGORIES, PAYMENT_METHODS, UNCATEGORIZED } from "./types/expense";
 
 const app = new Hono<AppEnv>();
@@ -66,13 +67,34 @@ app.onError((err, c) => {
 	return c.json(buildErrorBody("internal_error", "サーバ内部でエラーが発生しました。", requestId), 500);
 });
 
+/** wrangler.jsonc の crons と揃える。 */
+const UPKEEP_CRON = "30 * * * *";
+
+async function scheduled(event: ScheduledController, env: Bindings) {
+	await (event.cron === UPKEEP_CRON ? runUpkeep(event, env) : refreshSummaries(event, env));
+}
+
+/** 定期実行。リレーションを補完し、あとから支出が変わった過去の月のサマリを作り直す。 */
+async function runUpkeep(event: ScheduledController, env: Bindings) {
+	try {
+		const notionService = createNotionServiceFromEnv(env);
+		const result = await runMonthlyUpkeep(notionService);
+		if (result.stalePageId !== null) {
+			await refreshSummaryPage(notionService, result.stalePageId);
+		}
+		log("info", "upkeep_cron", { cron: event.cron, ...result });
+	} catch (error) {
+		log("error", "upkeep_cron_failed", { cron: event.cron, ...describeError(error) });
+	}
+}
+
 /**
  * 定期実行。今月と前月のサマリページを最新化する。
  * 内容が変わっていなければ何も書かないので、頻繁に走っても
  * Notion の更新履歴は汚れない。手動更新（GET /summary）を待たずに
  * 「後から資産額を記入した」ケースを拾える。
  */
-async function scheduled(event: ScheduledController, env: Bindings) {
+async function refreshSummaries(event: ScheduledController, env: Bindings) {
 	const startedAt = Date.now();
 
 	try {

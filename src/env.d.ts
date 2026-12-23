@@ -4,6 +4,7 @@ export type Bindings = {
 	NOTION_DATABASE_ID: string;
 	NOTION_DATASOURCE_ID: string;
 	NOTION_SUMMARY_DATA_SOURCE_ID: string;
+	NOTION_INCOME_DATA_SOURCE_ID: string;
 	/**
 	 * このAPIを呼び出すための認証キー。`wrangler secret put API_KEY` で設定する。
 	 * 未設定の場合、保護されたエンドポイントは 500 を返す（誤って全公開されるのを防ぐため）。

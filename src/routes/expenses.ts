@@ -44,6 +44,7 @@ expensesRoute.post("/", async (c) => {
 		databaseId: c.env.NOTION_DATABASE_ID,
 		dataSourceId: c.env.NOTION_DATASOURCE_ID,
 		summaryDataSourceId: c.env.NOTION_SUMMARY_DATA_SOURCE_ID,
+		incomeDataSourceId: c.env.NOTION_INCOME_DATA_SOURCE_ID,
 	});
 
 	// カテゴリは自動決定に対応するため、リクエストに含まれないことを許容している。

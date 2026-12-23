@@ -24,6 +24,7 @@ export function createNotionServiceFromEnv(env: Bindings): NotionService {
 		databaseId: env.NOTION_DATABASE_ID,
 		dataSourceId: env.NOTION_DATASOURCE_ID,
 		summaryDataSourceId: env.NOTION_SUMMARY_DATA_SOURCE_ID,
+		incomeDataSourceId: env.NOTION_INCOME_DATA_SOURCE_ID,
 	});
 }
 

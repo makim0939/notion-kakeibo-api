@@ -12,6 +12,7 @@ import type {
 import { UNCATEGORIZED } from "../types/expense";
 import type { SummaryValues } from "../types/summary";
 import { ACHIEVED_MARK, SUMMARY_PROPERTY } from "../types/summary";
+import type { SummaryPageLink, UnlinkedIncome } from "./monthly-upkeep";
 import type { ExistingBlock } from "./summary-page";
 import {
 	blockBodyOf,
@@ -59,6 +60,7 @@ type NotionServiceConfig = {
 	databaseId: string;
 	dataSourceId: string;
 	summaryDataSourceId: string;
+	incomeDataSourceId: string;
 };
 
 type NotionCreatePageResponse = {
@@ -107,6 +109,16 @@ export function createNotionService(config: NotionServiceConfig) {
 			updateExpenseViewForMonth(notion, dataSourceId, summaryPageId, month),
 		querySummaryPageIds: (from: string, toExclusive: string) =>
 			querySummaryPageIds(notion, summaryDataSourceId, from, toExclusive),
+		querySummaryPageLinks: (from: string, toExclusive: string) =>
+			querySummaryPageLinks(notion, summaryDataSourceId, from, toExclusive),
+		linkPreviousSummary: (pageId: string, previousPageId: string) =>
+			setRelation(notion, pageId, SUMMARY_PROPERTY.previousSummary, previousPageId),
+		queryUnlinkedIncomes: (from: string, toExclusive: string) =>
+			queryUnlinkedIncomes(notion, config.incomeDataSourceId, from, toExclusive),
+		linkIncomeToSummary: (pageId: string, summaryPageId: string) =>
+			setRelation(notion, pageId, INCOME_SUMMARY_PROPERTY, summaryPageId),
+		queryExpenseMonthsEditedSince: (since: Date, purchasedBefore: string) =>
+			queryExpenseMonthsEditedSince(notion, dataSourceId, since, purchasedBefore),
 	};
 }
 
@@ -759,6 +771,86 @@ export async function querySummaryPageIds(
 	});
 
 	return pages.map((page) => page.id);
+}
+
+/** 収入DBから月次サマリへのリレーション。 */
+const INCOME_SUMMARY_PROPERTY = "家計簿";
+
+async function setRelation(notion: Client, pageId: string, property: string, targetPageId: string): Promise<void> {
+	await notion.pages.update({ page_id: pageId, properties: { [property]: { relation: [{ id: targetPageId }] } } });
+}
+
+/** 期間内の月次サマリページを、「前月サマリ」が張られているかとともに返す。 */
+export async function querySummaryPageLinks(
+	notion: Client,
+	dataSourceId: string,
+	from: string,
+	toExclusive: string,
+): Promise<SummaryPageLink[]> {
+	const pages = await fetchDataSourcePages(notion, {
+		data_source_id: dataSourceId,
+		filter: {
+			and: [
+				{ property: SUMMARY_PROPERTY.date, date: { on_or_after: from } },
+				{ property: SUMMARY_PROPERTY.date, date: { before: toExclusive } },
+			],
+		},
+	});
+
+	return pages.flatMap((page) => {
+		const month = extractDateStart(page.properties[SUMMARY_PROPERTY.date])?.slice(0, 7);
+		const previous = page.properties[SUMMARY_PROPERTY.previousSummary];
+		if (!month || previous?.type !== "relation") return [];
+		return [{ pageId: page.id, month, hasPrevious: previous.relation.length > 0 }];
+	});
+}
+
+/** 期間内の収入のうち、月次サマリに繋がっていないものを返す。 */
+export async function queryUnlinkedIncomes(
+	notion: Client,
+	dataSourceId: string,
+	from: string,
+	toExclusive: string,
+): Promise<UnlinkedIncome[]> {
+	const pages = await fetchDataSourcePages(notion, {
+		data_source_id: dataSourceId,
+		filter: {
+			and: [
+				{ property: "日付", date: { on_or_after: from } },
+				{ property: "日付", date: { before: toExclusive } },
+				{ property: INCOME_SUMMARY_PROPERTY, relation: { is_empty: true } },
+			],
+		},
+	});
+
+	return pages.flatMap((page) => {
+		const month = extractDateStart(page.properties.日付)?.slice(0, 7);
+		return month ? [{ pageId: page.id, month }] : [];
+	});
+}
+
+/** 指定時刻以降に編集された支出の購入月を返す。purchasedBefore 以降に買ったものは対象外。 */
+export async function queryExpenseMonthsEditedSince(
+	notion: Client,
+	dataSourceId: string,
+	since: Date,
+	purchasedBefore: string,
+): Promise<string[]> {
+	const pages = await fetchDataSourcePages(
+		notion,
+		{
+			data_source_id: dataSourceId,
+			filter: {
+				and: [
+					{ timestamp: "last_edited_time", last_edited_time: { on_or_after: since.toISOString() } },
+					{ property: "購入日", date: { before: purchasedBefore } },
+				],
+			},
+		},
+		NOTION_PAGE_SIZE,
+	);
+
+	return pages.flatMap((page) => extractDateStart(page.properties.購入日)?.slice(0, 7) ?? []);
 }
 
 /** 支出ページから集計に必要なプロパティだけを取り出す形。 */
