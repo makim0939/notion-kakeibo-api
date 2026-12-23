@@ -57,7 +57,7 @@ function callMonthlyApi(method, payload) {
 		throw new Error(`家計簿APIに接続できませんでした（HTTP ${response.getResponseCode()}）`);
 	}
 	if (!body.success) {
-		throw new Error(body.message);
+		throw new Error(body.notionCode ? `${body.message}（${body.notionCode}）` : body.message);
 	}
 	return body;
 }
