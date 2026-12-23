@@ -149,7 +149,7 @@ importsRoute.post("/cash", async (c) => {
 	if (!input.success) {
 		const errors = toFieldErrors(input.error);
 		return c.json(
-			buildErrorBody("validation_error", errors[0]?.message ?? "リクエストが不正です。", requestId, errors),
+			buildErrorBody("validation_error", "金額を1円以上で入れてください。何も登録していません。", requestId, errors),
 			400,
 		);
 	}
@@ -179,7 +179,12 @@ importsRoute.post("/paypay", async (c) => {
 	if (!input.success) {
 		const errors = toFieldErrors(input.error);
 		return c.json(
-			buildErrorBody("validation_error", errors[0]?.message ?? "リクエストが不正です。", requestId, errors),
+			buildErrorBody(
+				"validation_error",
+				"PayPayの取引履歴のファイルを受け取れませんでした。何も登録していません。",
+				requestId,
+				errors,
+			),
 			400,
 		);
 	}

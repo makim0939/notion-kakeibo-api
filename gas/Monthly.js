@@ -22,21 +22,25 @@ function saveMonth(input) {
 	callMonthlyApi("post", input);
 }
 
-/** 毎月1日と5日に実行される。前月の入力が済んでいなければ、画面のリンクをメールで送る。 */
+/** 毎月1日と5日に実行される。前月までに入力の済んでいない月があれば、画面のリンクをメールで送る。 */
 function remindMonthlyInput() {
-	const lastMonth = new Date();
-	lastMonth.setDate(0);
-	const month = Utilities.formatDate(lastMonth, "Asia/Tokyo", "yyyy-MM");
-	const status = loadMonths().find((item) => item.month === month);
-	if (status && [status.salary, status.savings, status.investment].every((value) => value !== null)) {
+	const thisMonth = Utilities.formatDate(new Date(), "Asia/Tokyo", "yyyy-MM");
+	const unfinished = loadMonths()
+		.filter(({ month }) => month < thisMonth)
+		.filter(({ salary, savings, investment }) => [salary, savings, investment].some((value) => value === null))
+		.map(({ month }) => `${Number(month.slice(5))}月`)
+		.reverse();
+	if (unfinished.length === 0) {
 		return;
 	}
+	// 画面は古い月から順に開くので、同じ順に並べる。
+	const months = unfinished.join("と");
 
 	const url = PropertiesService.getScriptProperties().getProperty("WEB_APP_URL");
 	MailApp.sendEmail(
 		Gmail.Users.getProfile("me").emailAddress,
-		`【家計簿】${Number(month.slice(5))}月の給料・貯金・投資を入力`,
-		`次の画面で、${Number(month.slice(5))}月の金額を入力してください。\n${url}`,
+		`【家計簿】${months}の給料・貯金・投資を入力`,
+		`次の画面で、${months}の金額を入力してください。\n${url}`,
 	);
 }
 
