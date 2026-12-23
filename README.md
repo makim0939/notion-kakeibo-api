@@ -6,6 +6,7 @@ iPhoneショートカットから手間なくに支出を記録。Notionで家�
 ## 家計簿管理フロー
 
 楽天カード・楽天ペイ・Suicaチャージは、[決済メールから自動で登録](docs/決済メールの自動取り込み.md)する。操作は不要。
+給料・貯金・投資は、[月に1回の入力画面](docs/月次の入力画面.md)でまとめて入れる。
 現金と PayPay は、次の手順で記録する。
 
 支出の記録に必要な作業は2つだけ。
@@ -54,6 +55,8 @@ updateSummary -- 毎時トリガー --> KakeiboDB
 | `GET` | `/categories` | 登録できるカテゴリと支払い方法の一覧 | 必要 |
 | `POST` | `/expenses` | 支出を1件登録する | 必要 |
 | `POST` | `/imports/mail` | 決済メールを1通受け取り、明細を登録する | 必要 |
+| `GET` | `/monthly` | 直近3ヶ月の給料・賞与・貯金・投資を返す | 必要 |
+| `POST` | `/monthly` | 1ヶ月ぶんの給料・賞与・貯金・投資を書き込む | 必要 |
 | `POST` | `/summary` | 指定した月次サマリページを今すぐ最新化する | 必要 |
 
 リクエスト項目とレスポンスは [docs/エンドポイント.md](docs/エンドポイント.md) を参照。
@@ -78,6 +81,7 @@ updateSummary -- 毎時トリガー --> KakeiboDB
 | 400 | `summary_page_unavailable` | サマリページを読み取れない |
 | 401 | `unauthorized` | API キーが不正 |
 | 404 | `not_found` | 該当するエンドポイントがない |
+| 409 | `summary_not_found` / `ambiguous_income` | 月次の入力の書き込み先が決まらない |
 | 422 | `unreadable_mail` | 決済メールを読み取れない（書式変更の可能性） |
 | 500 | `server_misconfigured` | サーバ側に `API_KEY` が未設定 |
 | 500 | `internal_error` | 想定外のエラー |

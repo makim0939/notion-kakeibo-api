@@ -12,6 +12,7 @@ import type {
 import { UNCATEGORIZED } from "../types/expense";
 import type { SummaryValues } from "../types/summary";
 import { ACHIEVED_MARK, SUMMARY_PROPERTY } from "../types/summary";
+import type { RecordedIncome, SummaryAssets } from "./monthly-input";
 import type { SummaryPageLink, UnlinkedIncome } from "./monthly-upkeep";
 import type { ExistingBlock } from "./summary-page";
 import {
@@ -119,6 +120,17 @@ export function createNotionService(config: NotionServiceConfig) {
 			setRelation(notion, pageId, INCOME_SUMMARY_PROPERTY, summaryPageId),
 		queryExpenseMonthsEditedSince: (since: Date, purchasedBefore: string) =>
 			queryExpenseMonthsEditedSince(notion, dataSourceId, since, purchasedBefore),
+		querySummaryAssets: (from: string, toExclusive: string) =>
+			querySummaryAssets(notion, summaryDataSourceId, from, toExclusive),
+		queryIncomes: (from: string, toExclusive: string) =>
+			queryIncomes(notion, config.incomeDataSourceId, from, toExclusive),
+		updateSummaryAssets: (pageId: string, assets: { savings?: number; investment?: number }) =>
+			updateSummaryAssets(notion, pageId, assets),
+		updateIncomeAmount: async (pageId: string, amount: number) => {
+			await notion.pages.update({ page_id: pageId, properties: { 金額: { number: amount } } });
+		},
+		createIncome: (income: { name: string; amount: number; date: string }, summaryPageId: string) =>
+			createIncome(notion, config.incomeDataSourceId, income, summaryPageId),
 	};
 }
 
@@ -826,6 +838,99 @@ export async function queryUnlinkedIncomes(
 	return pages.flatMap((page) => {
 		const month = extractDateStart(page.properties.日付)?.slice(0, 7);
 		return month ? [{ pageId: page.id, month }] : [];
+	});
+}
+
+/** 期間内の月次サマリページの、貯金と投資の残高を返す。 */
+export async function querySummaryAssets(
+	notion: Client,
+	dataSourceId: string,
+	from: string,
+	toExclusive: string,
+): Promise<SummaryAssets[]> {
+	const pages = await fetchDataSourcePages(notion, {
+		data_source_id: dataSourceId,
+		filter: {
+			and: [
+				{ property: SUMMARY_PROPERTY.date, date: { on_or_after: from } },
+				{ property: SUMMARY_PROPERTY.date, date: { before: toExclusive } },
+			],
+		},
+	});
+
+	return pages.flatMap((page) => {
+		const month = extractDateStart(page.properties[SUMMARY_PROPERTY.date])?.slice(0, 7);
+		if (!month) return [];
+		return [
+			{
+				pageId: page.id,
+				month,
+				savings: readNumber(page.properties[SUMMARY_PROPERTY.savings]),
+				investment: readNumber(page.properties[SUMMARY_PROPERTY.investment]),
+			},
+		];
+	});
+}
+
+async function updateSummaryAssets(
+	notion: Client,
+	pageId: string,
+	{ savings, investment }: { savings?: number; investment?: number },
+): Promise<void> {
+	await notion.pages.update({
+		page_id: pageId,
+		properties: {
+			...(savings === undefined ? {} : { [SUMMARY_PROPERTY.savings]: { number: savings } }),
+			...(investment === undefined ? {} : { [SUMMARY_PROPERTY.investment]: { number: investment } }),
+		},
+	});
+}
+
+/** 期間内の収入を返す。金額がまだ空の行も含む。 */
+export async function queryIncomes(
+	notion: Client,
+	dataSourceId: string,
+	from: string,
+	toExclusive: string,
+): Promise<RecordedIncome[]> {
+	const pages = await fetchDataSourcePages(notion, {
+		data_source_id: dataSourceId,
+		filter: {
+			and: [
+				{ property: "日付", date: { on_or_after: from } },
+				{ property: "日付", date: { before: toExclusive } },
+			],
+		},
+	});
+
+	return pages.flatMap((page) => {
+		const month = extractDateStart(page.properties.日付)?.slice(0, 7);
+		if (!month) return [];
+		return [
+			{
+				pageId: page.id,
+				month,
+				name: extractTitle(page.properties.名前) ?? "",
+				amount: readNumber(page.properties.金額),
+			},
+		];
+	});
+}
+
+async function createIncome(
+	notion: Client,
+	dataSourceId: string,
+	{ name, amount, date }: { name: string; amount: number; date: string },
+	summaryPageId: string,
+): Promise<void> {
+	await notion.pages.create({
+		parent: { type: "data_source_id", data_source_id: dataSourceId },
+		properties: {
+			名前: { title: [{ text: { content: name } }] },
+			金額: { number: amount },
+			日付: { date: { start: date } },
+			[INCOME_SUMMARY_PROPERTY]: { relation: [{ id: summaryPageId }] },
+		},
 	});
 }
 

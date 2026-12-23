@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<style>
+	:root { color-scheme: light dark; --line: #d5d5d0; --muted: #6b6b66; --accent: #2f6f4f; --error: #b3362b; }
+	@media (prefers-color-scheme: dark) { :root { --line: #4a4a46; --muted: #a5a59f; --accent: #7cc49e; --error: #f08a7f; } }
+	* { box-sizing: border-box; }
+	body { margin: 0 auto; max-width: 440px; padding: 24px 20px 40px; font: 16px/1.6 -apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif; }
+	select, input, button { font: inherit; color: inherit; width: 100%; border-radius: 10px; border: 1px solid var(--line); background: transparent; }
+	select { font-size: 20px; font-weight: 600; padding: 10px 12px; }
+	select option { color: CanvasText; background: Canvas; }
+	label { display: block; margin-top: 20px; font-weight: 600; }
+	small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+	.amount { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+	input { font-size: 22px; padding: 10px 12px; text-align: right; font-variant-numeric: tabular-nums; }
+	:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+	button { margin-top: 28px; padding: 14px; font-weight: 600; border-color: var(--accent); background: var(--accent); color: Canvas; }
+	button:disabled { opacity: .5; }
+	#message { min-height: 1.6em; margin: 14px 0 0; }
+	#message.error { color: var(--error); }
+</style>
+</head>
+<body>
+<form id="form">
+	<select id="month" aria-label="入力する月" disabled><option>読み込み中…</option></select>
+	<label for="salary">給料<small>手取り</small></label>
+	<div class="amount"><input id="salary" inputmode="numeric" autocomplete="off"><span>円</span></div>
+	<label for="savings">貯金<small>月末の口座残高</small></label>
+	<div class="amount"><input id="savings" inputmode="numeric" autocomplete="off"><span>円</span></div>
+	<label for="investment">投資<small>月末の評価額</small></label>
+	<div class="amount"><input id="investment" inputmode="numeric" autocomplete="off"><span>円</span></div>
+	<label for="bonus">賞与<small>ある月だけ</small></label>
+	<div class="amount"><input id="bonus" inputmode="numeric" autocomplete="off"><span>円</span></div>
+	<button id="save" disabled>保存する</button>
+	<p id="message" role="status"></p>
+</form>
+<script>
+	const FIELDS = ["salary", "savings", "investment", "bonus"];
+	const REQUIRED = ["salary", "savings", "investment"];
+	const $ = (id) => document.getElementById(id);
+	let months = [];
+
+	const digits = (text) => text.normalize("NFKC").replace(/[^\d]/g, "");
+	const format = (value) => (value === null || value === "" ? "" : Number(value).toLocaleString("ja-JP"));
+	const isDone = (item) => REQUIRED.every((field) => item[field] !== null);
+
+	function show(text, isError) {
+		$("message").textContent = text;
+		$("message").className = isError ? "error" : "";
+	}
+
+	function renderMonths(selected) {
+		$("month").replaceChildren(
+			...months.map((item) => {
+				const [year, month] = item.month.split("-");
+				return new Option(`${year}年${Number(month)}月${isDone(item) ? "（入力済み）" : ""}`, item.month);
+			}),
+		);
+		$("month").value = selected;
+		fill();
+	}
+
+	function fill() {
+		const item = months.find(({ month }) => month === $("month").value);
+		for (const field of FIELDS) $(field).value = format(item[field]);
+	}
+
+	function load() {
+		google.script.run
+			.withSuccessHandler((loaded) => {
+				months = loaded;
+				if (months.length === 0) return show("月次サマリのページが見つかりません。", true);
+				// 締めた月のうち、まだ埋まっていない最も古い月から始める。
+				const closed = months.slice(1).reverse();
+				renderMonths((closed.find((item) => !isDone(item)) || months[1] || months[0]).month);
+				$("month").disabled = false;
+				$("save").disabled = false;
+			})
+			.withFailureHandler((error) => show(error.message, true))
+			.loadMonths();
+	}
+
+	for (const field of FIELDS) {
+		$(field).addEventListener("blur", () => { $(field).value = format(digits($(field).value)); });
+	}
+	$("month").addEventListener("change", () => { show(""); fill(); });
+
+	$("form").addEventListener("submit", (event) => {
+		event.preventDefault();
+		const item = months.find(({ month }) => month === $("month").value);
+		const input = { month: item.month };
+		// 変えた項目だけを送る。空欄にしても、登録済みの金額は消えない。
+		for (const field of FIELDS) {
+			const value = digits($(field).value);
+			if (value !== "" && Number(value) !== item[field]) input[field] = Number(value);
+		}
+		if (Object.keys(input).length === 1) return show("変更はありません。");
+
+		$("save").disabled = true;
+		$("month").disabled = true;
+		show("保存しています…");
+		const finish = (text, isError) => {
+			$("save").disabled = false;
+			$("month").disabled = false;
+			show(text, isError);
+		};
+		google.script.run
+			.withSuccessHandler(() => {
+				Object.assign(item, input);
+				renderMonths(item.month);
+				finish("保存しました。");
+			})
+			.withFailureHandler((error) => finish(error.message, true))
+			.saveMonth(input);
+	});
+
+	load();
+</script>
+</body>
+</html>

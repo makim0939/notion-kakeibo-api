@@ -18,12 +18,15 @@ const MAX_REMEMBERED = 400;
 /** 1回の実行を打ち切る時間。Apps Script の上限（6分）に余裕を残す。 */
 const TIME_BUDGET_MS = 4.5 * 60 * 1000;
 
-/** 最初に1度だけ実行する。15分ごとの取り込みを登録する。 */
+/** 最初に1度だけ実行する。15分ごとの取り込みと、月初の入力の案内を登録する。 */
 function setup() {
 	for (const trigger of ScriptApp.getProjectTriggers()) {
-		if (trigger.getHandlerFunction() === "importRecentMails") {
+		if (["importRecentMails", "remindMonthlyInput"].includes(trigger.getHandlerFunction())) {
 			ScriptApp.deleteTrigger(trigger);
 		}
+	}
+	for (const day of [1, 5]) {
+		ScriptApp.newTrigger("remindMonthlyInput").timeBased().onMonthDay(day).atHour(8).create();
 	}
 	ScriptApp.newTrigger("importRecentMails").timeBased().everyMinutes(15).create();
 	importRecentMails();
