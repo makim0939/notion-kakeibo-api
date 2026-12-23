@@ -4,12 +4,15 @@ import { log } from "../lib/log";
 import { buildErrorBody, toFieldErrors } from "../lib/response";
 import { apiKeyAuth } from "../middleware/auth";
 import { parseCardNotification } from "../services/card-notification";
+import { CashMemoError, importCashMemo } from "../services/cash-memo";
 import { expirePendingExpenses, importPaymentMail, importTap } from "../services/mail-import";
 import { PaymentMailFormatError, parsePaymentMail } from "../services/payment-mail";
+import { importPayPayCsv, PayPayCsvError } from "../services/paypay-csv";
 import { createNotionServiceFromEnv } from "../services/summary-refresh";
 import { cardNotificationSchema } from "../validators/card-notification";
 import { paymentMailSchema } from "../validators/payment-mail";
 import { tapSchema } from "../validators/tap";
+import { cashMemoSchema, payPayCsvSchema } from "../validators/text-import";
 
 export const importsRoute = new Hono<AppEnv>();
 
@@ -128,6 +131,71 @@ importsRoute.post("/mail", async (c) => {
 				"決済メールを読み取れませんでした。書式が変わった可能性があります。",
 				requestId,
 			),
+			422,
+		);
+	}
+});
+
+/** 「ラーメン1000円」のようなひとことを受け取り、現金の支出として登録する。message はそのまま画面に出せる。 */
+importsRoute.post("/cash", async (c) => {
+	const requestId = c.get("requestId");
+
+	const body = await c.req.json().catch(() => undefined);
+	if (body === undefined) {
+		return c.json(buildErrorBody("invalid_json", "リクエストボディが JSON として解釈できません。", requestId), 400);
+	}
+
+	const input = cashMemoSchema.safeParse(body);
+	if (!input.success) {
+		const errors = toFieldErrors(input.error);
+		return c.json(
+			buildErrorBody("validation_error", errors[0]?.message ?? "リクエストが不正です。", requestId, errors),
+			400,
+		);
+	}
+
+	try {
+		const result = await importCashMemo(createNotionServiceFromEnv(c.env), input.data.text);
+		log("info", "cash_memo_imported", { requestId, created: result.created, skipped: result.skipped });
+		return c.json({ success: true, ...result });
+	} catch (error) {
+		if (!(error instanceof CashMemoError)) {
+			throw error;
+		}
+		return c.json(buildErrorBody("unreadable_memo", `${error.message}何も登録していません。`, requestId), 422);
+	}
+});
+
+/** PayPay の取引履歴 CSV を受け取り、支払いを登録する。同じ期間を何度送っても増えない。 */
+importsRoute.post("/paypay", async (c) => {
+	const requestId = c.get("requestId");
+
+	const body = await c.req.json().catch(() => undefined);
+	if (body === undefined) {
+		return c.json(buildErrorBody("invalid_json", "リクエストボディが JSON として解釈できません。", requestId), 400);
+	}
+
+	const input = payPayCsvSchema.safeParse(body);
+	if (!input.success) {
+		const errors = toFieldErrors(input.error);
+		return c.json(
+			buildErrorBody("validation_error", errors[0]?.message ?? "リクエストが不正です。", requestId, errors),
+			400,
+		);
+	}
+
+	try {
+		const result = await importPayPayCsv(createNotionServiceFromEnv(c.env), input.data.csv);
+		const { message: _message, ...counts } = result;
+		log("info", "paypay_csv_imported", { requestId, ...counts });
+		return c.json({ success: true, ...result });
+	} catch (error) {
+		if (!(error instanceof PayPayCsvError)) {
+			throw error;
+		}
+		log("error", "paypay_csv_unreadable", { requestId, reason: error.message });
+		return c.json(
+			buildErrorBody("unreadable_csv", "PayPayの取引履歴を読み取れませんでした。何も登録していません。", requestId),
 			422,
 		);
 	}

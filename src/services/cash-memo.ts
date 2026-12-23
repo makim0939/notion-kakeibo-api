@@ -1,0 +1,130 @@
+import { addDays, isValidDate, todayInJst } from "../lib/date";
+import { EXPENSE_AMOUNT_MAX, EXPENSE_NAME_MAX_LENGTH } from "../types/expense";
+import { createDescriber, type MailImportStore } from "./mail-import";
+
+/** 何に使ったかを言わずに金額だけ伝えたときの支出名。 */
+export const UNNAMED_CASH = "現金（内容なし）";
+
+/** 備考に書く見出し。ひとことで登録した支出を表す。 */
+const MEMO_LABEL = "ひとこと";
+
+const WEEKDAYS = "日月火水木金土";
+
+export type CashMemo = { date: string; name: string; amount: number };
+
+export class CashMemoError extends Error {}
+
+/**
+ * 「ラーメン1000円、昨日 床屋5000円」のような音声入力や1行メモを、現金の支出に分ける。
+ * 日付の言葉は、次の日付の言葉が出てくるまで後ろの支出にも効く。
+ * 一部だけ読めないときは、黙って落とさずに全体をエラーにする。
+ */
+export function parseCashMemo(text: string, today: string): CashMemo[] {
+	const normalized = text
+		.normalize("NFKC")
+		.replace(/(\d),(?=\d{3}(?!\d))/g, "$1")
+		.replace(/[¥￥]\s*(\d+)/g, "$1円");
+
+	const memos: CashMemo[] = [];
+	let date = today;
+	for (const segment of normalized.split(/[、,。\n;]|(?<=円)/)) {
+		const words = segment.trim();
+		if (!words || /^(です|でした|と|払った|使った)$/.test(words)) {
+			continue;
+		}
+
+		const amount = /(?<![\d.-])(?:(\d+)万)?(?:(\d+)千)?(\d+)?\s*(円)?$/.exec(words);
+		const yen = amount ? Number(amount[1] ?? 0) * 10_000 + Number(amount[2] ?? 0) * 1_000 + Number(amount[3] ?? 0) : 0;
+		if (!amount || yen <= 0 || yen > EXPENSE_AMOUNT_MAX) {
+			throw new CashMemoError(`「${words}」の金額がわかりませんでした。`);
+		}
+
+		const described = extractDate(words.slice(0, amount.index), today);
+		date = described.date ?? date;
+		const name = described.rest
+			.replace(/^(と|あと|それと|それから)\s*/, "")
+			.replace(/\s*(で|に|が|は|を)$/, "")
+			.trim();
+		// 「ラーメン1000 パン500」のように区切りがないと、2件が1件になってしまう。
+		if (/\d{3}/.test(name)) {
+			throw new CashMemoError(`「${words}」の区切りがわかりませんでした。金額に「円」を付けてください。`);
+		}
+		memos.push({ date, name: (name || UNNAMED_CASH).slice(0, EXPENSE_NAME_MAX_LENGTH), amount: yen });
+	}
+
+	if (memos.length === 0) {
+		throw new CashMemoError("登録する内容がありませんでした。");
+	}
+	return memos;
+}
+
+/** 先頭にある日付の言葉を読み、残りの文字と分ける。未来の日付にはしない。 */
+function extractDate(text: string, today: string): { date: string | null; rest: string } {
+	const words = text.trim();
+	const cut = (matched: string) => words.slice(matched.length).replace(/^\s*(の|に|は)?\s*/, "");
+
+	const relative = /^(今日|昨日|きのう|一昨日|おととい)/.exec(words)?.[1];
+	if (relative) {
+		const days = relative === "今日" ? 0 : relative === "昨日" || relative === "きのう" ? 1 : 2;
+		return { date: addDays(today, -days), rest: cut(relative) };
+	}
+
+	const weekday = /^([日月火水木金土])曜日?/.exec(words);
+	if (weekday) {
+		const todayIndex = new Date(`${today}T00:00:00Z`).getUTCDay();
+		return { date: addDays(today, -((todayIndex - WEEKDAYS.indexOf(weekday[1]) + 7) % 7)), rest: cut(weekday[0]) };
+	}
+
+	const monthDay = /^(\d{1,2})(?:月|\/)(\d{1,2})日?(?!\d)/.exec(words);
+	if (monthDay) {
+		const suffix = `${monthDay[1].padStart(2, "0")}-${monthDay[2].padStart(2, "0")}`;
+		const year = Number(today.slice(0, 4));
+		const date = [`${year}-${suffix}`, `${year - 1}-${suffix}`].find((value) => isValidDate(value) && value <= today);
+		if (!date) {
+			throw new CashMemoError(`「${monthDay[0]}」は存在しない日付です。`);
+		}
+		return { date, rest: cut(monthDay[0]) };
+	}
+
+	return { date: null, rest: words };
+}
+
+/** ひとことで伝えた現金の支出を登録し、画面にそのまま出せる文で結果を返す。 */
+export async function importCashMemo(
+	store: Omit<MailImportStore, "updateExpensePage">,
+	text: string,
+	now: Date = new Date(),
+): Promise<{ created: number; skipped: number; message: string }> {
+	const memos = parseCashMemo(text, todayInJst(now));
+	const dates = memos.map((memo) => memo.date).sort();
+	const recorded = await store.queryRecordedExpenses(dates[0], addDays(dates[dates.length - 1], 1));
+	const describe = await createDescriber(store);
+
+	const lines: string[] = [];
+	let created = 0;
+	for (const { date, name, amount } of memos) {
+		const label = `${Number(date.slice(5, 7))}/${Number(date.slice(8))} ${name} ${amount.toLocaleString("ja-JP")}円`;
+		// 通信が切れて送り直したときに増えないよう、同じ日の同じ内容は登録しない。
+		const repeated = recorded.some(
+			(expense) =>
+				expense.date === date &&
+				expense.name === name &&
+				expense.amount === amount &&
+				expense.note.startsWith(MEMO_LABEL),
+		);
+		if (repeated) {
+			lines.push(`${label}（登録済み）`);
+			continue;
+		}
+
+		const { category } = describe(name);
+		await store.createExpensePage(
+			{ name, category, amount, date, paymentMethod: "現金", note: MEMO_LABEL },
+			await store.fetchSummaryIdByDate(new Date(`${date}T00:00:00Z`)),
+		);
+		created += 1;
+		lines.push(`${label}（${category}）`);
+	}
+
+	return { created, skipped: memos.length - created, message: lines.join("\n") };
+}

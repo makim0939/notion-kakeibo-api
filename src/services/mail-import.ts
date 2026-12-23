@@ -195,7 +195,7 @@ export async function importTap(
 }
 
 /** 利用先から、支出名・カテゴリ・備考に残す文字を決める関数を作る。 */
-async function createDescriber(store: MailImportStore) {
+export async function createDescriber(store: Pick<MailImportStore, "fetchExpenseCategoryRecords">) {
 	const categoryIndex = buildCategoryIndex(await store.fetchExpenseCategoryRecords(CATEGORY_HISTORY_LIMIT));
 
 	return (merchant: string | null) => {
@@ -272,6 +272,7 @@ function matchCharges(
 				(expense) =>
 					isSamePayment(expense) &&
 					expense.paymentMethod !== "現金" &&
+					expense.paymentMethod !== "PayPay" &&
 					// 同じ種類のメールと結びついた支出は、別の支払い。
 					!expense.note.includes(`${label}:`) &&
 					daysBetween(expense.date, charge.date) <= allowedFor(expense),
