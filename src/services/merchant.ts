@@ -4,6 +4,9 @@ import type { ExpenseCategory } from "../types/expense";
 /** 充電器レンタルの支出名。仮押さえの照合にも使う。 */
 export const CHARGING_SPOT = "チャージスポット";
 
+/** 楽天ペイの一部の店は、明細に店名が載らない。店名は楽天ペイアプリの履歴でわかる。 */
+export const UNNAMED_PAY_STORE = "楽天ペイ（店名はアプリの履歴に）";
+
 type MerchantRule = {
 	/** 利用先にこのどれかが含まれていれば当たり。表記ゆれは foldKana で吸収する。 */
 	keywords: string[];
@@ -53,11 +56,11 @@ const MERCHANT_RULES: MerchantRule[] = [
 	{ keywords: ["amazon", "アマゾン"], name: "Amazon" },
 	{ keywords: ["apple com bill", "apple.com/bill"], name: "Apple" },
 	{ keywords: ["イオングループ"], name: "イオン" },
-	{ keywords: ["楽天ペイ加盟店"], name: "楽天ペイの店" },
+	{ keywords: ["楽天ペイ加盟店"], name: UNNAMED_PAY_STORE },
 ];
 
 /** 買うものが毎回違うので、前回のカテゴリを次に使えない店。 */
-const MIXED_MERCHANTS = ["Amazon", "Apple", "イオン", "楽天ペイの店"];
+const MIXED_MERCHANTS = ["Amazon", "Apple", "イオン", UNNAMED_PAY_STORE];
 
 /** 前回のカテゴリを、同じ名前・同じ店の支出にそのまま使ってよいか。 */
 export function isMixedMerchant(name: string): boolean {

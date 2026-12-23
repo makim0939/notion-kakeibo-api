@@ -5,8 +5,10 @@ import { isValidDate } from "../lib/date";
  * - confirmed: 楽天カードの確定版。店名まで載る。楽天ペイ・QUICPay などカード払い全般が含まれる
  * - flash: 楽天カードの速報版。翌日に届くが、日付と金額しか載らない
  * - suica: 楽天ペイからの Suica チャージ完了。直後に届く
+ * - pay: 楽天ペイアプリで払った店からの支払い完了。直後に届き、店名が載る
+ * - order: 楽天ペイ（オンライン決済）の注文受付。サイト名が載るが、請求されるとは限らない
  */
-export type PaymentMailKind = "confirmed" | "flash" | "suica";
+export type PaymentMailKind = "confirmed" | "flash" | "suica" | "pay" | "order";
 
 export type PaymentMail = {
 	id: string;
@@ -35,13 +37,21 @@ export class PaymentMailFormatError extends Error {
 }
 
 const CARD_SENDER = "info@mail.rakuten-card.co.jp";
-const PAY_SENDER = "no-reply@mail.pay.rakuten.co.jp";
+// 2026年10月26日に送信元のドメインが変わった。
+const PAY_SENDERS = ["no-reply@mail.pay.rakuten.co.jp", "no-reply@pay.rakuten.co.jp"];
+const ORDER_SENDER = "order@mail.checkout.rakuten.co.jp";
 
 const CONFIRMED_ROW = /(\d{4}\/\d{2}\/\d{2}) (\S.{0,99}?) ([-−]?[\d,]+) ?円 支払方法/g;
 const CONFIRMED_TOTAL = /合計 ([-−]?[\d,]+) ?円/g;
 const FLASH_ROW = /(\d{4}\/\d{2}\/\d{2}) (?:本人|家族) ([-−]?[\d,]+) ?円/g;
-const SUICA_DATE = /ご利用日時 (\d{4}\/\d{2}\/\d{2})/;
+const USED_DATE = /ご利用日時 (\d{4}\/\d{2}\/\d{2})/;
 const SUICA_AMOUNT = / 金額 ([\d,]+) ?円/;
+const PAY_STORE = /ご利用店舗 (\S.{0,99}?) (?:電話番号|ご利用日時) /;
+// ポイントや残高で払ったぶんは、カードに請求されないので数えない。
+const PAY_CARD_AMOUNT = / クレジットカード [¥￥] ?([\d,]+)/;
+const ORDER_SITE = /ご利用サイト ?[：:] ?(\S.{0,99}?) サイトURL/;
+const ORDER_DATE = /ご注文日 ?[：:] ?(\d{4}-\d{2}-\d{2})/;
+const ORDER_AMOUNT = /お支払い金額 ?[：:] ?([\d,]+) ?円/;
 
 /** 決済メールから利用明細を取り出す。家計簿に関係しないメールは null。 */
 export function parsePaymentMail(mail: PaymentMail): ParsedPaymentMail | null {
@@ -51,7 +61,7 @@ export function parsePaymentMail(mail: PaymentMail): ParsedPaymentMail | null {
 	}
 
 	const text = toPlainText(mail.body);
-	const charges = kind === "confirmed" ? parseConfirmed(text) : kind === "flash" ? parseFlash(text) : parseSuica(text);
+	const charges = PARSERS[kind](text);
 
 	if (charges.length === 0) {
 		throw new PaymentMailFormatError(`no charges found in ${kind} mail`);
@@ -70,8 +80,14 @@ function detectKind(mail: PaymentMail): PaymentMailKind | null {
 	if (sender === CARD_SENDER && mail.subject.includes("カード利用のお知らせ")) {
 		return mail.subject.includes("速報版") ? "flash" : "confirmed";
 	}
-	if (sender === PAY_SENDER && mail.subject.includes("Suica入金") && mail.subject.includes("完了")) {
+	if (PAY_SENDERS.includes(sender) && mail.subject.includes("Suica入金") && mail.subject.includes("完了")) {
 		return "suica";
+	}
+	if (PAY_SENDERS.includes(sender) && mail.subject.includes("楽天ペイお支払い完了")) {
+		return "pay";
+	}
+	if (sender === ORDER_SENDER && mail.subject.includes("注文受付")) {
+		return "order";
 	}
 	return null;
 }
@@ -102,10 +118,32 @@ function parseFlash(text: string): MailCharge[] {
 }
 
 function parseSuica(text: string): MailCharge[] {
-	const date = SUICA_DATE.exec(text)?.[1];
+	const date = USED_DATE.exec(text)?.[1];
 	const amount = SUICA_AMOUNT.exec(text)?.[1];
 	return date && amount ? [{ date: toIsoDate(date), merchant: "Suicaチャージ", amount: toAmount(amount) }] : [];
 }
+
+function parsePay(text: string): MailCharge[] {
+	const date = USED_DATE.exec(text)?.[1];
+	const merchant = PAY_STORE.exec(text)?.[1];
+	const amount = PAY_CARD_AMOUNT.exec(text)?.[1];
+	return date && merchant && amount ? [{ date: toIsoDate(date), merchant, amount: toAmount(amount) }] : [];
+}
+
+function parseOrder(text: string): MailCharge[] {
+	const date = ORDER_DATE.exec(text)?.[1];
+	const merchant = ORDER_SITE.exec(text)?.[1];
+	const amount = ORDER_AMOUNT.exec(text)?.[1];
+	return date && merchant && amount ? [{ date, merchant, amount: toAmount(amount) }] : [];
+}
+
+const PARSERS: Record<PaymentMailKind, (text: string) => MailCharge[]> = {
+	confirmed: parseConfirmed,
+	flash: parseFlash,
+	suica: parseSuica,
+	pay: parsePay,
+	order: parseOrder,
+};
 
 function toIsoDate(value: string): string {
 	return value.replaceAll("/", "-");

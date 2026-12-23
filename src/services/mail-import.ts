@@ -3,7 +3,7 @@ import { normalizeText } from "../lib/text";
 import type { CategoryHistoryRecord, ExpensePatch, ExpenseRequest, RecordedExpense } from "../types/expense";
 import { AWAITING_MERCHANT, EXPENSE_NAME_MAX_LENGTH, UNCATEGORIZED } from "../types/expense";
 import { buildCategoryIndex, decideCategory } from "./category";
-import { CHARGING_SPOT, merchantKey, resolveMerchant } from "./merchant";
+import { CHARGING_SPOT, merchantKey, resolveMerchant, UNNAMED_PAY_STORE } from "./merchant";
 import type { MailCharge, PaymentMailKind } from "./payment-mail";
 
 /** 店名がまだわからない支出の仮の名前。確定版が届くと店名に置き換わる。 */
@@ -17,6 +17,8 @@ const KIND_LABEL: Record<ChargeSource, string> = {
 	confirmed: "確定",
 	flash: "速報",
 	suica: "Suica",
+	pay: "楽天ペイ",
+	order: "注文",
 	notification: "通知",
 };
 
@@ -70,6 +72,8 @@ export type MailImportResult = {
 	matched: number;
 	/** 前回までに取り込み済みだった件数。 */
 	skipped: number;
+	/** 結びつく支出がまだ登録されていない件数。あとで同じメールを送り直す。 */
+	waiting: number;
 };
 
 /**
@@ -86,7 +90,7 @@ export async function importPaymentMail(
 ): Promise<MailImportResult> {
 	const { kind } = mail;
 	const { charges } = mail;
-	const result: MailImportResult = { created: 0, matched: 0, skipped: 0 };
+	const result: MailImportResult = { created: 0, matched: 0, skipped: 0, waiting: 0 };
 	if (charges.length === 0) {
 		return result;
 	}
@@ -128,7 +132,8 @@ export async function importPaymentMail(
 
 		if (expense) {
 			// 名前やカテゴリは、仮のままのときだけ埋める。本人が書いたものは変えない。
-			const isPendingName = expense.name === PENDING_NAME;
+			const isPendingName =
+				expense.name === PENDING_NAME || (expense.name === UNNAMED_PAY_STORE && charge.merchant !== null);
 			const isPendingCategory =
 				expense.category === AWAITING_MERCHANT || (isPendingName && expense.category === UNCATEGORIZED);
 			await store.updateExpensePage(expense.pageId, {
@@ -140,6 +145,12 @@ export async function importPaymentMail(
 				note: [expense.note, `${key}${note}`].filter(Boolean).join("\n"),
 			});
 			result.matched += 1;
+			continue;
+		}
+
+		// 注文は取り消されることがあり、請求日もずれる。カードの利用として届くまで登録しない。
+		if (kind === "order") {
+			result.waiting += 1;
 			continue;
 		}
 
@@ -280,7 +291,7 @@ function matchCharges(
 			if (charge.amount % ROUND_AMOUNT_UNIT === 0 || isSpotPair(expense)) {
 				return MATCH_DAYS;
 			}
-			const usedOnRecordedDate = [KIND_LABEL.flash, KIND_LABEL.notification, TAP_LABEL].some((known) =>
+			const usedOnRecordedDate = [KIND_LABEL.flash, KIND_LABEL.notification, KIND_LABEL.pay, TAP_LABEL].some((known) =>
 				expense.note.includes(`${known}:`),
 			);
 			return label === KIND_LABEL.confirmed && usedOnRecordedDate ? MATCH_DAYS_TO_CONFIRMED : MATCH_DAYS_ODD_AMOUNT;

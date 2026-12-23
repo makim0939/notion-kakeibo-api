@@ -6,8 +6,8 @@
  */
 
 const QUERY =
-	"{from:info@mail.rakuten-card.co.jp from:no-reply@mail.pay.rakuten.co.jp} " +
-	"{subject:カード利用のお知らせ subject:Suica入金}";
+	"{from:info@mail.rakuten-card.co.jp from:no-reply@mail.pay.rakuten.co.jp from:no-reply@pay.rakuten.co.jp from:order@mail.checkout.rakuten.co.jp} " +
+	"{subject:カード利用のお知らせ subject:Suica入金 subject:楽天ペイお支払い完了 subject:注文受付}";
 
 /** 定期実行で見る期間。止まっていても、この日数以内なら自動で追いつく。 */
 const LOOKBACK = "newer_than:14d";
@@ -66,9 +66,11 @@ function importMails(period) {
 				break;
 			}
 
-			const error = send(readMail(id));
+			const { done, error } = send(readMail(id));
 			if (error) {
 				failures.push(`${id}: ${error}`);
+			}
+			if (!done) {
 				continue;
 			}
 
@@ -125,7 +127,7 @@ function findBody(part, mimeType) {
 	return "";
 }
 
-/** 送信に失敗したら理由を返す。成功なら null。 */
+/** 取り込めたら done。202 は、カードの利用が届くのを待っているという意味なので、次の実行でまた送る。 */
 function send(mail) {
 	const properties = PropertiesService.getScriptProperties();
 	const response = UrlFetchApp.fetch(`${properties.getProperty("API_URL")}/imports/mail`, {
@@ -136,5 +138,8 @@ function send(mail) {
 		muteHttpExceptions: true,
 	});
 	const status = response.getResponseCode();
-	return status === 200 ? null : `HTTP ${status} ${response.getContentText().slice(0, 200)}`;
+	return {
+		done: status === 200,
+		error: [200, 202].includes(status) ? null : `HTTP ${status} ${response.getContentText().slice(0, 200)}`,
+	};
 }

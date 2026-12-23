@@ -9,7 +9,7 @@ import {
 	importTap,
 	PENDING_NAME,
 } from "../src/services/mail-import";
-import { resolveMerchant } from "../src/services/merchant";
+import { resolveMerchant, UNNAMED_PAY_STORE } from "../src/services/merchant";
 import { PaymentMailFormatError, parsePaymentMail } from "../src/services/payment-mail";
 import { tapSchema } from "../src/validators/tap";
 import { fakeStore } from "./fake-store";
@@ -90,6 +90,75 @@ describe("parsePaymentMail", () => {
 	});
 });
 
+describe("楽天ペイの店名", () => {
+	const payBody = (card: string) =>
+		`<p>ご利用店舗</p><td>テスト商店　駅前店</td><td>電話番号</td><td>000</td><td>ご利用日時</td><td>2026/12/06(日) 16:13</td><td>決済総額</td><td>&yen;1,500</td><td>クレジットカード</td><td>${card}</td>`;
+	const pay = (card = "¥1,435") =>
+		parsePaymentMail({
+			id: "p",
+			from: "楽天ペイ <no-reply@pay.rakuten.co.jp>",
+			subject: "楽天ペイお支払い完了のお知らせ【楽天ペイアプリ】",
+			body: payBody(card),
+		});
+	const order = () =>
+		parsePaymentMail({
+			id: "o",
+			from: "order@mail.checkout.rakuten.co.jp",
+			subject: "楽天ペイ 注文受付（自動配信メール）",
+			body: "ご注文日： 2026-12-06 12:36:53<br>ご注文金額： 5,368円<br>お支払い金額： 5,000円<br>ご利用サイト： テスト通販<br>サイトURL： https://example.com/",
+		});
+	const imported = (mail: ReturnType<typeof pay>) => {
+		if (mail === null) throw new Error("ignored");
+		return mail;
+	};
+
+	it("店での支払いと、ネットの注文を読む。カードに請求されないぶんは除く", () => {
+		expect(pay()).toEqual({
+			kind: "pay",
+			charges: [{ date: "2026-12-06", merchant: "テスト商店 駅前店", amount: 1435 }],
+		});
+		expect(pay("¥0")?.charges).toEqual([]);
+		expect(order()).toEqual({
+			kind: "order",
+			charges: [{ date: "2026-12-06", merchant: "テスト通販", amount: 5000 }],
+		});
+	});
+
+	it("店名をすぐに登録し、あとから店名なしの確定版が届いても名前は変わらない", async () => {
+		const { store, rows } = fakeStore();
+		await importPaymentMail(store, "p", imported(pay()));
+		await importPaymentMail(store, "f", { kind: "flash", charges: [charge("2026-12-06", 1435)] });
+		await importPaymentMail(store, "c", {
+			kind: "confirmed",
+			charges: [charge("2026-12-06", 1435, "楽天ＳＰ　楽天ペイ加盟店アプリ")],
+		});
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ name: "テスト商店 駅前店", amount: 1435 });
+	});
+
+	it("店名のわからなかった支出に、あとから届いた支払い完了の店名を入れる", async () => {
+		const { store, rows } = fakeStore();
+		await importPaymentMail(store, "c", {
+			kind: "confirmed",
+			charges: [charge("2026-12-06", 1435, "楽天ＳＰ　楽天ペイ加盟店アプリ")],
+		});
+		expect(rows[0]).toMatchObject({ name: UNNAMED_PAY_STORE, category: "未分類" });
+		await importPaymentMail(store, "p", imported(pay()));
+		expect(rows).toHaveLength(1);
+		expect(rows[0].name).toBe("テスト商店 駅前店");
+	});
+
+	it("ネットの注文は、カードの利用が届くまで登録せずに待ち、届いたら店名を入れる", async () => {
+		const { store, rows } = fakeStore();
+		expect(await importPaymentMail(store, "o", imported(order()))).toMatchObject({ created: 0, waiting: 1 });
+		expect(rows).toHaveLength(0);
+		await importPaymentMail(store, "f", { kind: "flash", charges: [charge("2026-12-06", 5000)] });
+		expect(await importPaymentMail(store, "o", imported(order()))).toMatchObject({ matched: 1, waiting: 0 });
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ name: "テスト通販", category: "未分類" });
+	});
+});
+
 describe("resolveMerchant", () => {
 	it.each([
 		["ﾏﾂｸｽﾊﾞﾘﾕﾄｳｶｲ(ｶ", "マックスバリュ", "日用・食費"],
@@ -105,7 +174,7 @@ describe("resolveMerchant", () => {
 
 	it("規則にない店は整えた名前だけを返す", () => {
 		expect(resolveMerchant("楽天ＳＰ　テスト　ﾊﾟﾝ")).toEqual({ name: "テスト パン" });
-		expect(resolveMerchant("楽天ＳＰ　楽天ペイ加盟店")).toEqual({ name: "楽天ペイの店" });
+		expect(resolveMerchant("楽天ＳＰ　楽天ペイ加盟店")).toEqual({ name: UNNAMED_PAY_STORE });
 	});
 });
 
@@ -121,7 +190,7 @@ describe("importPaymentMail", () => {
 			kind: "confirmed",
 			charges: [charge("2026-12-06", 2427, "ﾏﾂｸｽﾊﾞﾘﾕ")],
 		});
-		expect(result).toEqual({ created: 0, matched: 1, skipped: 0 });
+		expect(result).toEqual({ created: 0, matched: 1, skipped: 0, waiting: 0 });
 		expect(rows).toHaveLength(1);
 		expect(rows[0]).toMatchObject({ name: "マックスバリュ", category: "日用・食費" });
 	});
@@ -142,8 +211,8 @@ describe("importPaymentMail", () => {
 		failAfter(1);
 		await expect(importPaymentMail(store, "a", mail)).rejects.toThrow();
 		failAfter(10);
-		expect(await importPaymentMail(store, "a", mail)).toEqual({ created: 1, matched: 0, skipped: 1 });
-		expect(await importPaymentMail(store, "a", mail)).toEqual({ created: 0, matched: 0, skipped: 2 });
+		expect(await importPaymentMail(store, "a", mail)).toEqual({ created: 1, matched: 0, skipped: 1, waiting: 0 });
+		expect(await importPaymentMail(store, "a", mail)).toEqual({ created: 0, matched: 0, skipped: 2, waiting: 0 });
 		expect(rows).toHaveLength(2);
 	});
 
@@ -156,7 +225,7 @@ describe("importPaymentMail", () => {
 			kind: "confirmed",
 			charges: [charge("2026-12-06", 1000, "A"), charge("2026-12-04", 1000, "B"), charge("2026-12-06", 1000, "C")],
 		});
-		expect(result).toEqual({ created: 1, matched: 2, skipped: 0 });
+		expect(result).toEqual({ created: 1, matched: 2, skipped: 0, waiting: 0 });
 		expect(rows[1].note).toContain("A");
 		expect(rows[0].note).toContain("B");
 	});
@@ -171,7 +240,7 @@ describe("importPaymentMail", () => {
 			kind: "confirmed",
 			charges: [charge("2026-12-09", 1000, "A"), charge("2026-12-08", 4510, "B"), charge("2026-12-10", 712, "C")],
 		});
-		expect(result).toEqual({ created: 2, matched: 1, skipped: 0 });
+		expect(result).toEqual({ created: 2, matched: 1, skipped: 0, waiting: 0 });
 	});
 
 	it("端数のある金額は、速報版と確定版なら前後7日まで結びつける", async () => {
@@ -180,7 +249,7 @@ describe("importPaymentMail", () => {
 			kind: "confirmed",
 			charges: [charge("2026-12-07", 6968, "店")],
 		});
-		expect(result).toEqual({ created: 0, matched: 1, skipped: 0 });
+		expect(result).toEqual({ created: 0, matched: 1, skipped: 0, waiting: 0 });
 	});
 
 	it("現金の支出には結びつけない", async () => {
@@ -345,7 +414,7 @@ describe("楽天カードアプリの通知", () => {
 			]);
 			const charges = [4426, 1980, 750].map((amount) => charge("2026-12-06", amount));
 			const result = await importPaymentMail(store, "a", { kind: "flash", charges });
-			expect(result).toEqual({ created: 0, matched: 1, skipped: 2 });
+			expect(result).toEqual({ created: 0, matched: 1, skipped: 2, waiting: 0 });
 			expect(rows[2]).toMatchObject({ name: "チャージスポット", amount: 165 });
 		});
 

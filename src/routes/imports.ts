@@ -119,7 +119,8 @@ importsRoute.post("/mail", async (c) => {
 			await expirePendingExpenses(notionService, latestDate);
 		}
 		log("info", "payment_mail_imported", { requestId, mailId: input.data.id, kind: mail.kind, ...result });
-		return c.json({ success: true, status: "imported", kind: mail.kind, ...result });
+		// 202 は、結びつく支出が届くまで同じメールを送り直してほしいという合図。
+		return c.json({ success: true, status: "imported", kind: mail.kind, ...result }, result.waiting > 0 ? 202 : 200);
 	} catch (error) {
 		if (!(error instanceof PaymentMailFormatError)) {
 			throw error;
