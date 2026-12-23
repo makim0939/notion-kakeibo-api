@@ -4,14 +4,23 @@ import { createDescriber, type MailImportStore } from "./mail-import";
 const COLUMNS = {
 	date: "取引日",
 	paid: "出金金額（円）",
+	received: "入金金額（円）",
 	type: "取引内容",
 	merchant: "取引先",
 	method: "取引方法",
 	id: "取引番号",
 } as const;
 
-/** 支出として登録する取引内容。ほかは件数だけを返し、黙って落とさない。 */
-const PAYMENT_TYPE = "支払い";
+/**
+ * 登録する取引内容。ほか（チャージ・ポイントなど）は件数だけを返し、黙って落とさない。
+ * 個人への送金は割り勘の支払い、受け取りは立て替えの精算とみなし、受け取りはマイナスの支出にする。
+ * 手入力でもこのように記録してきたので、それに揃えている。
+ */
+const RECORDED_TYPES: Record<string, { column: "paid" | "received"; sign: 1 | -1; prefix: string }> = {
+	支払い: { column: "paid", sign: 1, prefix: "" },
+	送った金額: { column: "paid", sign: 1, prefix: "PayPay送金 " },
+	受け取った金額: { column: "received", sign: -1, prefix: "PayPay受け取り " },
+};
 
 /** PayPay に登録したクレジットカードでの支払い。カードのメールからも届くので登録しない。 */
 const OTHER_CARD = /VISA|Master|JCB|楽天/i;
@@ -26,7 +35,14 @@ const MAX_WRITES = 30;
 
 export class PayPayCsvError extends Error {}
 
-export type PayPayPayment = { id: string; date: string; merchant: string; amount: number };
+export type PayPayPayment = {
+	id: string;
+	date: string;
+	/** 店名。送金と受け取りでは、相手の名前に見出しを付けたもの。 */
+	merchant: string;
+	/** 受け取りは負の値。 */
+	amount: number;
+};
 
 /** PayPay アプリの「取引履歴のダウンロード」で保存した CSV を読む。 */
 export function parsePayPayCsv(csv: string): { payments: PayPayPayment[]; others: Record<string, number> } {
@@ -43,6 +59,7 @@ export function parsePayPayCsv(csv: string): { payments: PayPayPayment[]; others
 	const index = {
 		date: indexOf(COLUMNS.date),
 		paid: indexOf(COLUMNS.paid),
+		received: indexOf(COLUMNS.received),
 		type: indexOf(COLUMNS.type),
 		merchant: indexOf(COLUMNS.merchant),
 		method: indexOf(COLUMNS.method),
@@ -53,8 +70,9 @@ export function parsePayPayCsv(csv: string): { payments: PayPayPayment[]; others
 	const others: Record<string, number> = {};
 	for (const row of rows) {
 		const type = normalize(row[index.type] ?? "");
-		const isOtherCard = type === PAYMENT_TYPE && OTHER_CARD.test(row[index.method] ?? "");
-		if (type !== PAYMENT_TYPE || isOtherCard) {
+		const recordedType = RECORDED_TYPES[type];
+		const isOtherCard = recordedType !== undefined && OTHER_CARD.test(row[index.method] ?? "");
+		if (recordedType === undefined || isOtherCard) {
 			const reason = isOtherCard ? "カードでの支払い" : type || "不明";
 			others[reason] = (others[reason] ?? 0) + 1;
 			continue;
@@ -64,18 +82,16 @@ export function parsePayPayCsv(csv: string): { payments: PayPayPayment[]; others
 		const date = normalize(row[index.date] ?? "")
 			.slice(0, 10)
 			.replaceAll("/", "-");
-		const amount = Number(normalize(row[index.paid] ?? "").replaceAll(",", ""));
+		const amount = Number(normalize(row[index[recordedType.column]] ?? "").replaceAll(",", ""));
 		if (!/^[\w-]+$/.test(id) || !isValidDate(date) || !Number.isInteger(amount) || amount <= 0) {
 			throw new PayPayCsvError("payment row is not readable");
 		}
-		// ポイントと残高を併用した支払いは、同じ取引番号の行に分かれていても1件にまとめる。
-		const same = payments.get(id);
-		payments.set(id, {
-			id,
-			date,
-			merchant: normalize(row[index.merchant] ?? ""),
-			amount: amount + (same?.amount ?? 0),
-		});
+		if (payments.has(id)) {
+			throw new PayPayCsvError("transaction id is duplicated");
+		}
+		// 店名は「チェーン名 - 店舗名」の形で届くので、前半だけを使う。
+		const merchant = normalize(row[index.merchant] ?? "").split(" - ")[0];
+		payments.set(id, { id, date, merchant: `${recordedType.prefix}${merchant}`, amount: amount * recordedType.sign });
 	}
 	return { payments: [...payments.values()].sort((a, b) => a.date.localeCompare(b.date)), others };
 }

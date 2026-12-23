@@ -63,18 +63,24 @@ const line = (date: string, paid: string, type: string, merchant: string, method
 	`${date} 12:34:56,${paid},-,-,-,-,-,${type},${merchant},${method},-,-,${id}`;
 
 describe("PayPay の取引履歴", () => {
-	it("支払いだけを読み、併用払いは1件にまとめ、ほかの取引は件数を返す", () => {
+	it("支払い・送金・受け取りを読み、ほかの取引は件数を返す", () => {
 		const csv = [
 			`\uFEFF${HEADER}`,
 			line("2026/12/20", '"1,200"', "支払い", '"店, ""本店"""', "PayPay残高", "003"),
-			line("2026/12/19", "500", "支払い", "パン屋", "PayPay残高", "002"),
-			line("2026/12/19", "80", "支払い", "パン屋", "PayPayポイント", "002"),
+			line("2026/12/19", "580", "支払い", "パン屋 - 駅前店", '"PayPayポイント (80円), PayPay残高 (500円)"', "002"),
+			line("2026/12/16", '"1,500"', "送った金額", "友人", "PayPay残高", "005"),
+			line("2026/12/16", '-,"3,000"', "受け取った金額", "友人", "PayPay残高", "004").replace(
+				",-,-,-,-,-,受",
+				",-,-,-,-,受",
+			),
 			line("2026/12/18", "900", "支払い", "本屋", "VISA 1234", "001"),
 			line("2026/12/17", "-", "チャージ", "-", "銀行", "000"),
 			"",
 		].join("\r\n");
 		expect(parsePayPayCsv(csv)).toEqual({
 			payments: [
+				{ id: "005", date: "2026-12-16", merchant: "PayPay送金 友人", amount: 1500 },
+				{ id: "004", date: "2026-12-16", merchant: "PayPay受け取り 友人", amount: -3000 },
 				{ id: "002", date: "2026-12-19", merchant: "パン屋", amount: 580 },
 				{ id: "003", date: "2026-12-20", merchant: '店, "本店"', amount: 1200 },
 			],
