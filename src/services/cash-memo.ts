@@ -12,6 +12,9 @@ const WEEKDAYS = "日月火水木金土";
 
 export type CashMemo = { date: string; name: string; amount: number };
 
+/** 名前と金額を分けた1件か、まとめて書いたひとこと。 */
+export type CashInput = { name: string; amount: number } | { text: string };
+
 export class CashMemoError extends Error {}
 
 /**
@@ -58,6 +61,16 @@ export function parseCashMemo(text: string, today: string): CashMemo[] {
 	return memos;
 }
 
+/** 名前と金額を別々に入力した1件。名前の先頭に「昨日」などの日付の言葉があれば、その日の支出にする。 */
+export function toCashMemo(input: { name: string; amount: number }, today: string): CashMemo {
+	const { date, rest } = extractDate(input.name.normalize("NFKC"), today);
+	return {
+		date: date ?? today,
+		name: (rest || UNNAMED_CASH).slice(0, EXPENSE_NAME_MAX_LENGTH),
+		amount: input.amount,
+	};
+}
+
 /** 先頭にある日付の言葉を読み、残りの文字と分ける。未来の日付にはしない。 */
 function extractDate(text: string, today: string): { date: string | null; rest: string } {
 	const words = text.trim();
@@ -89,13 +102,14 @@ function extractDate(text: string, today: string): { date: string | null; rest: 
 	return { date: null, rest: words };
 }
 
-/** ひとことで伝えた現金の支出を登録し、画面にそのまま出せる文で結果を返す。 */
+/** 現金の支出を登録し、画面にそのまま出せる文で結果を返す。 */
 export async function importCashMemo(
 	store: Omit<MailImportStore, "updateExpensePage">,
-	text: string,
+	input: CashInput,
 	now: Date = new Date(),
 ): Promise<{ created: number; skipped: number; message: string }> {
-	const memos = parseCashMemo(text, todayInJst(now));
+	const today = todayInJst(now);
+	const memos = "text" in input ? parseCashMemo(input.text, today) : [toCashMemo(input, today)];
 	const dates = memos.map((memo) => memo.date).sort();
 	const recorded = await store.queryRecordedExpenses(dates[0], addDays(dates[dates.length - 1], 1));
 	const describe = await createDescriber(store);

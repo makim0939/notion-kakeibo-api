@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { importCashMemo, parseCashMemo } from "../src/services/cash-memo";
+import { importCashMemo, parseCashMemo, toCashMemo } from "../src/services/cash-memo";
 import { importPaymentMail } from "../src/services/mail-import";
 import { importPayPayCsv, parsePayPayCsv } from "../src/services/paypay-csv";
+import { cashMemoSchema } from "../src/validators/text-import";
 import { fakeStore } from "./fake-store";
 
 // 2026-12-23 は水曜日。
@@ -44,16 +45,38 @@ describe("parseCashMemo", () => {
 	});
 });
 
+describe("toCashMemo", () => {
+	it.each([
+		["ラーメン", TODAY, "ラーメン"],
+		["100均", TODAY, "100均"],
+		["昨日 床屋", "2026-12-22", "床屋"],
+		["土曜の昼ごはん", "2026-12-19", "昼ごはん"],
+		["", TODAY, "現金（内容なし）"],
+	])("名前「%s」", (name, date, expected) => {
+		const input = cashMemoSchema.parse({ name, amount: "1000" });
+		expect("name" in input && toCashMemo(input, TODAY)).toEqual({ date, name: expected, amount: 1000 });
+	});
+
+	it("金額がない・0円は受け付けない", () => {
+		for (const input of [{ name: "ラーメン" }, { name: "ラーメン", amount: "" }, { name: "ラーメン", amount: 0 }, {}]) {
+			expect(cashMemoSchema.safeParse(input).success).toBe(false);
+		}
+	});
+});
+
 describe("importCashMemo", () => {
 	it("現金として登録し、送り直しても増えない", async () => {
 		const { store, rows } = fakeStore([], [{ 名前: "床屋", カテゴリ: "生活費" }]);
-		const first = await importCashMemo(store, "床屋5000円、ラーメン1000円", NOW);
+		const first = await importCashMemo(store, { text: "床屋5000円、ラーメン1000円" }, NOW);
 		expect(first).toMatchObject({
 			created: 2,
 			message: "12/23 床屋 5,000円（生活費）\n12/23 ラーメン 1,000円（未分類）",
 		});
 		expect(rows[0]).toMatchObject({ date: TODAY, amount: 5000, paymentMethod: "現金", category: "生活費" });
-		expect(await importCashMemo(store, "床屋5000円、ラーメン1000円", NOW)).toMatchObject({ created: 0, skipped: 2 });
+		expect(await importCashMemo(store, { text: "床屋5000円、ラーメン1000円" }, NOW)).toMatchObject({
+			created: 0,
+			skipped: 2,
+		});
 	});
 });
 

@@ -136,7 +136,7 @@ importsRoute.post("/mail", async (c) => {
 	}
 });
 
-/** 「ラーメン1000円」のようなひとことを受け取り、現金の支出として登録する。message はそのまま画面に出せる。 */
+/** 名前と金額、または「ラーメン1000円」のようなひとことを受け取り、現金の支出として登録する。message はそのまま画面に出せる。 */
 importsRoute.post("/cash", async (c) => {
 	const requestId = c.get("requestId");
 
@@ -155,7 +155,7 @@ importsRoute.post("/cash", async (c) => {
 	}
 
 	try {
-		const result = await importCashMemo(createNotionServiceFromEnv(c.env), input.data.text);
+		const result = await importCashMemo(createNotionServiceFromEnv(c.env), input.data);
 		log("info", "cash_memo_imported", { requestId, created: result.created, skipped: result.skipped });
 		return c.json({ success: true, ...result });
 	} catch (error) {
