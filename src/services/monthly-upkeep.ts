@@ -1,6 +1,8 @@
 import { currentMonthInJst, monthRange, previousMonth, todayInJst } from "../lib/date";
 import { describeError, log } from "../lib/log";
-import type { ExpenseRequest, RecordedExpense } from "../types/expense";
+import type { CategoryHistoryRecord, ExpensePatch, ExpenseRequest, RecordedExpense } from "../types/expense";
+import { buildCategoryIndex, learnedCategory } from "./category";
+import { CATEGORY_HISTORY_LIMIT } from "./mail-import";
 
 export type SummaryPageLink = {
 	pageId: string;
@@ -113,6 +115,41 @@ export async function runMonthlyUpkeep(
 	return { previousLinked, incomesLinked, recurringCreated, stalePageId };
 }
 
+/** 1回にカテゴリを付け直す件数の上限。残りは次の回に続ける。 */
+const MAX_CATEGORIZED = 10;
+
+/**
+ * 本人が1件を分類すると、同じ名前・同じ店の未分類の支出にも同じカテゴリを付ける。
+ * 登録したあとに分類の手がかりが増えても、過去の支出は未分類のまま残るため。
+ */
+export async function categorizeLearnedExpenses(
+	store: {
+		queryUncategorizedExpenses(from: string, toExclusive: string): Promise<RecordedExpense[]>;
+		fetchExpenseCategoryRecords(limit: number): Promise<CategoryHistoryRecord[]>;
+		updateExpensePage(pageId: string, patch: ExpensePatch): Promise<void>;
+	},
+	now: Date = new Date(),
+): Promise<number> {
+	const thisMonth = currentMonthInJst(now);
+	const from = monthRange(previousMonth(previousMonth(thisMonth))).start;
+	const expenses = await store.queryUncategorizedExpenses(from, monthRange(thisMonth).endExclusive);
+	if (expenses.length === 0) {
+		return 0;
+	}
+
+	const index = buildCategoryIndex(await store.fetchExpenseCategoryRecords(CATEGORY_HISTORY_LIMIT));
+	const targets = expenses
+		.flatMap((expense) => {
+			const category = learnedCategory(expense, index);
+			return category === undefined ? [] : [{ pageId: expense.pageId, category }];
+		})
+		.slice(0, MAX_CATEGORIZED);
+	for (const { pageId, category } of targets) {
+		await store.updateExpensePage(pageId, { category });
+	}
+	return targets.length;
+}
+
 /**
  * 家賃のように、直近3ヶ月とも同じ日・同じ名前・同じ金額だった現金の支払いを、今日の分として返す。
  * 今月すでに同じ名前の支出があれば、本人が入れたものとみなして何もしない。
@@ -144,7 +181,7 @@ export function findRecurringExpenses(recorded: RecordedExpense[], today: string
 		category,
 		date: today,
 		paymentMethod: "現金",
-		note: "毎月同じ支払いのため自動で登録",
+		note: "毎月の自動登録",
 	}));
 }
 

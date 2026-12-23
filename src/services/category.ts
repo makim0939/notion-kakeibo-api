@@ -1,6 +1,7 @@
 import { normalizeText, tokenize } from "../lib/text";
 import type { CategoryHistoryRecord, ExpenseCategory } from "../types/expense";
-import { UNCATEGORIZED } from "../types/expense";
+import { AWAITING_MERCHANT, UNCATEGORIZED } from "../types/expense";
+import { isMixedMerchant, merchantKey, resolveMerchant } from "./merchant";
 
 /**
  * 静的キーワード。過去履歴が少ないうちの初期値であり、
@@ -23,6 +24,15 @@ const STATIC_CATEGORY_KEYWORDS: Record<ExpenseCategory, string[]> = {
  */
 const MIN_LEARNED_KEYWORD_LENGTH = 2;
 
+/**
+ * 履歴から学習したキーワードを、語の途中でも当てる最小長。
+ * 「パン」が「損害保険ジャパン」に当たるのを防ぐため、これより短いものは語として一致したときだけ使う。
+ */
+const MIN_PARTIAL_KEYWORD_LENGTH = 3;
+
+/** 照合キーのうち、店名が続くもの（「確定:<メールID>#1 店名」など）。 */
+const MERCHANT_IN_NOTE = /^(?:確定|PayPay|タッチ):\S+ (.+)$/gm;
+
 type KeywordEntry = {
 	/** 正規化済みキーワード。 */
 	keyword: string;
@@ -36,6 +46,8 @@ type KeywordEntry = {
 export type CategoryIndex = {
 	/** 正規化した支出名 -> 最も多く使われたカテゴリ。 */
 	exactMatches: Map<string, string>;
+	/** 明細の店名 -> カテゴリ。その店の支出がすべて同じカテゴリのときだけ持つ。 */
+	merchants: Map<string, string>;
 	keywords: KeywordEntry[];
 };
 
@@ -82,11 +94,12 @@ export function buildCategoryIndex(historyRecords: CategoryHistoryRecord[] = [])
 
 	// 支出名 -> カテゴリ -> 出現回数。同じ名前が別カテゴリで登録されている場合に多数決する。
 	const nameCounts = new Map<string, Map<string, number>>();
+	const merchantCategories = new Map<string, Set<string>>();
 
 	for (const record of historyRecords) {
 		const name = record.名前;
 		const category = record.カテゴリ;
-		if (!name || !category || category === UNCATEGORIZED) {
+		if (!name || !category || category === UNCATEGORIZED || category === AWAITING_MERCHANT) {
 			continue;
 		}
 
@@ -98,6 +111,10 @@ export function buildCategoryIndex(historyRecords: CategoryHistoryRecord[] = [])
 		const counts = nameCounts.get(normalizedName) ?? new Map<string, number>();
 		counts.set(category, (counts.get(category) ?? 0) + 1);
 		nameCounts.set(normalizedName, counts);
+
+		for (const merchant of merchantsInNote(record.照合キー ?? "")) {
+			merchantCategories.set(merchant, (merchantCategories.get(merchant) ?? new Set()).add(category));
+		}
 
 		addKeyword(name, category, false);
 		for (const token of tokenize(name)) {
@@ -120,7 +137,34 @@ export function buildCategoryIndex(historyRecords: CategoryHistoryRecord[] = [])
 		}
 	}
 
-	return { exactMatches, keywords };
+	const merchants = new Map<string, string>();
+	for (const [merchant, categories] of merchantCategories) {
+		if (categories.size === 1) {
+			merchants.set(merchant, [...categories][0]);
+		}
+	}
+
+	return { exactMatches, merchants, keywords };
+}
+
+/** 照合キーに残っている明細の店名。買うものが毎回違う店は、カテゴリの手がかりにならないので除く。 */
+function merchantsInNote(note: string): string[] {
+	return [...note.matchAll(MERCHANT_IN_NOTE)]
+		.map(([, merchant]) => merchant)
+		.filter((merchant) => !isMixedMerchant(resolveMerchant(merchant).name))
+		.map(merchantKey);
+}
+
+/**
+ * 登録済みの未分類の支出に、本人があとから付けたカテゴリを当てはめる。
+ * 同じ名前か同じ店の支出が分類されているときだけ返し、キーワードによる推測はしない。
+ */
+export function learnedCategory(expense: { name: string; note: string }, index: CategoryIndex): string | undefined {
+	if (isMixedMerchant(expense.name)) {
+		return undefined;
+	}
+	const byMerchant = merchantsInNote(expense.note).map((merchant) => index.merchants.get(merchant));
+	return index.exactMatches.get(normalizeText(expense.name)) ?? byMerchant.find((category) => category !== undefined);
 }
 
 /**
@@ -142,10 +186,12 @@ export function decideCategory(text: string, index: CategoryIndex): string {
 		return exact;
 	}
 
+	const words = new Set(tokenize(text));
 	const scores = new Map<string, CategoryScore>();
 
 	for (const entry of index.keywords) {
-		if (!normalized.includes(entry.keyword)) {
+		const partial = entry.curated || entry.keyword.length >= MIN_PARTIAL_KEYWORD_LENGTH;
+		if (partial ? !normalized.includes(entry.keyword) : !words.has(entry.keyword)) {
 			continue;
 		}
 

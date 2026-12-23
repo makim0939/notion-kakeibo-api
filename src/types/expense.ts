@@ -26,6 +26,9 @@ export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
 /** どのカテゴリにも判定できなかった場合の値。 */
 export const UNCATEGORIZED = "未分類";
 
+/** 店名がまだ届いていないカード払いの仮のカテゴリ。本人が分類する「未分類」と分けておく。 */
+export const AWAITING_MERCHANT = "確認中";
+
 /** 支出名の最大長。 */
 export const EXPENSE_NAME_MAX_LENGTH = 200;
 
@@ -38,13 +41,14 @@ export type ExpenseRequest = {
 	paymentMethod: PaymentMethod;
 	date: string;
 	category?: string;
-	/** Notion の「備考」に書く内容。自動取り込みの照合キーを残すのに使う。 */
+	/** Notion の「照合キー」に書く内容。同じ支払いを二重に登録しないために使う。 */
 	note?: string;
 };
 
 export type CategoryHistoryRecord = {
 	名前: string;
 	カテゴリ: string;
+	照合キー?: string;
 };
 
 /** 月次サマリの集計に使う、支出1件の最小情報。 */
@@ -54,6 +58,7 @@ export type MonthlyExpense = {
 	category: string;
 	/** YYYY-MM-DD。日付未設定なら null。 */
 	date: string | null;
+	note: string;
 };
 
 /** メール取り込みで、登録済みの支出と照合するための情報。 */

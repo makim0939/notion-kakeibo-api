@@ -1,9 +1,9 @@
 import { addDays, daysBetween, todayInJst } from "../lib/date";
 import { normalizeText } from "../lib/text";
 import type { CategoryHistoryRecord, ExpensePatch, ExpenseRequest, RecordedExpense } from "../types/expense";
-import { EXPENSE_NAME_MAX_LENGTH, UNCATEGORIZED } from "../types/expense";
+import { AWAITING_MERCHANT, EXPENSE_NAME_MAX_LENGTH, UNCATEGORIZED } from "../types/expense";
 import { buildCategoryIndex, decideCategory } from "./category";
-import { CHARGING_SPOT, resolveMerchant } from "./merchant";
+import { CHARGING_SPOT, merchantKey, resolveMerchant } from "./merchant";
 import type { MailCharge, PaymentMailKind } from "./payment-mail";
 
 /** 店名がまだわからない支出の仮の名前。確定版が届くと店名に置き換わる。 */
@@ -12,7 +12,7 @@ export const PENDING_NAME = "楽天カード（店名待ち）";
 /** 明細の出どころ。notification は楽天カードアプリの利用通知。 */
 type ChargeSource = PaymentMailKind | "notification";
 
-/** 備考に書く照合キーの見出し。どの出どころと結びついた支出かを表す。 */
+/** 照合キーの見出し。どの出どころと結びついた支出かを表す。 */
 const KIND_LABEL: Record<ChargeSource, string> = {
 	confirmed: "確定",
 	flash: "速報",
@@ -46,13 +46,13 @@ const MATCH_DAYS_TO_CONFIRMED = 7;
  */
 const HOLD_AMOUNT = 1980;
 const HOLD_ESTIMATE = 275;
-export const HOLD_NAME = "チャージスポット？（仮押さえ1,980円）";
+export const HOLD_NAME = "チャージスポット（見込み）";
 
 /** 速報版だけが届いたまま、確定版がこの日数より先の利用分まで進んだら、請求されなかったとみなす。 */
 const PENDING_EXPIRES_DAYS = 45;
-export const EXPIRED_NAME = "楽天カード（確定せず）";
+export const EXPIRED_NAME = "楽天カード（請求なし）";
 
-const CATEGORY_HISTORY_LIMIT = 300;
+export const CATEGORY_HISTORY_LIMIT = 300;
 
 /** 取り込みに必要な Notion の操作。テストで差し替えられるように絞っている。 */
 export type MailImportStore = {
@@ -77,7 +77,7 @@ export type MailImportResult = {
  *
  * 1回の支払いは、手入力・タッチ決済・利用通知・Suica・速報版・確定版として何度も現れる。
  * 金額と日付が合う登録済みの支出があればそれに結びつけ、なければ新しく登録する。
- * どのメールの何件目かを備考に残すので、途中で失敗しても同じメールを送り直せばよい。
+ * どのメールの何件目かを照合キーに残すので、途中で失敗しても同じメールを送り直せばよい。
  */
 export async function importPaymentMail(
 	store: MailImportStore,
@@ -127,11 +127,16 @@ export async function importPaymentMail(
 		const expense = matches.get(key);
 
 		if (expense) {
-			// 名前やカテゴリは、仮の名前のままのときだけ埋める。本人が書いたものは変えない。
+			// 名前やカテゴリは、仮のままのときだけ埋める。本人が書いたものは変えない。
+			const isPendingName = expense.name === PENDING_NAME;
+			const isPendingCategory =
+				expense.category === AWAITING_MERCHANT || (isPendingName && expense.category === UNCATEGORIZED);
 			await store.updateExpensePage(expense.pageId, {
 				...(expense.name === HOLD_NAME && !held ? { name, category, amount: charge.amount } : {}),
-				...(expense.name === PENDING_NAME && name !== PENDING_NAME ? { name } : {}),
-				...(expense.name === PENDING_NAME && expense.category === UNCATEGORIZED ? { category } : {}),
+				...(isPendingName && name !== PENDING_NAME ? { name } : {}),
+				...(isPendingCategory
+					? { category: isPendingName ? category : describe(charge.merchant, expense.name).category }
+					: {}),
 				note: [expense.note, `${key}${note}`].filter(Boolean).join("\n"),
 			});
 			result.matched += 1;
@@ -194,26 +199,38 @@ export async function importTap(
 	return "created";
 }
 
-/** 利用先から、支出名・カテゴリ・備考に残す文字を決める関数を作る。 */
+/**
+ * 利用先から、支出名・カテゴリ・照合キーに残す文字を決める関数を作る。
+ * ownName は本人が付けた名前。あれば、店名より先にカテゴリの手がかりにする。
+ */
 export async function createDescriber(store: Pick<MailImportStore, "fetchExpenseCategoryRecords">) {
-	const categoryIndex = buildCategoryIndex(await store.fetchExpenseCategoryRecords(CATEGORY_HISTORY_LIMIT));
+	const categoryIndex = buildCategoryIndex(
+		// 仮の名前のまま分類されたものは、店の手がかりにならない。
+		(await store.fetchExpenseCategoryRecords(CATEGORY_HISTORY_LIMIT)).filter(
+			(record) => record.名前 !== PENDING_NAME && record.名前 !== EXPIRED_NAME,
+		),
+	);
 
-	return (merchant: string | null) => {
+	return (merchant: string | null, ownName?: string) => {
 		if (merchant === null) {
-			return { name: PENDING_NAME, category: UNCATEGORIZED, note: "" };
+			return { name: PENDING_NAME, category: AWAITING_MERCHANT, note: "" };
 		}
 		const resolved = resolveMerchant(merchant);
-		const name = resolved.name.slice(0, EXPENSE_NAME_MAX_LENGTH);
+		const name = (ownName ?? resolved.name).slice(0, EXPENSE_NAME_MAX_LENGTH);
 		// 本人が付け直したカテゴリを最優先し、次に店の規則、最後にキーワードで決める。
+		// 名前も直されていると名前では当たらないので、明細の店名でも探す。
 		const category =
-			categoryIndex.exactMatches.get(normalizeText(name)) ?? resolved.category ?? decideCategory(name, categoryIndex);
+			categoryIndex.exactMatches.get(normalizeText(name)) ??
+			categoryIndex.merchants.get(merchantKey(merchant)) ??
+			resolved.category ??
+			decideCategory(name, categoryIndex);
 		return { name, category, note: ` ${merchant}` };
 	};
 }
 
 /**
  * 確定版が届かないままの仮の支出を0円にする。仮押さえや取り消しで、請求されなかったもの。
- * 消さずに元の金額を備考に残すので、あとから見直せる。
+ * 消さずに元の金額を照合キーに残すので、あとから見直せる。
  *
  * confirmedUntil は確定版に載っている最も新しい利用日。今日を基準にすると、
  * 過去分をまとめて取り込むときに、確定版を処理する前の速報まで期限切れになる。
@@ -230,6 +247,7 @@ export async function expirePendingExpenses(store: MailImportStore, confirmedUnt
 		await store.updateExpensePage(expense.pageId, {
 			name: EXPIRED_NAME,
 			amount: 0,
+			...(expense.category === AWAITING_MERCHANT ? { category: UNCATEGORIZED } : {}),
 			note: `${expense.note}\n速報時の金額 ${expense.name === HOLD_NAME ? HOLD_AMOUNT : expense.amount}円`,
 		});
 	}

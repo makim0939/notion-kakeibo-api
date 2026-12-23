@@ -17,29 +17,44 @@
 	:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 	button { margin-top: 28px; padding: 14px; font-weight: 600; border-color: var(--accent); background: var(--accent); color: Canvas; }
 	button:disabled { opacity: .5; }
+	h1 { font-size: 20px; margin: 0 0 12px; }
+	.previous { display: block; margin: 4px 0 0; text-align: right; font-size: 14px; }
+	#checks { margin: 28px 0 0; padding: 12px 0 0; border-top: 1px solid var(--line); list-style: none; font-size: 14px; }
+	a { color: var(--accent); }
 	#message { min-height: 1.6em; margin: 14px 0 0; }
 	#message.error { color: var(--error); }
 </style>
 </head>
 <body>
 <form id="form">
+	<h1>月末の入力</h1>
 	<select id="month" aria-label="入力する月" disabled><option>読み込み中…</option></select>
 	<label for="salary">給料<small>手取り</small></label>
-	<div class="amount"><input id="salary" inputmode="numeric" autocomplete="off"><span>円</span></div>
+	<div class="amount"><input id="salary" inputmode="numeric" autocomplete="off" aria-describedby="salary-previous"><span>円</span></div>
+	<small class="previous" id="salary-previous"></small>
 	<label for="savings">貯金<small>月末の口座残高</small></label>
-	<div class="amount"><input id="savings" inputmode="numeric" autocomplete="off"><span>円</span></div>
+	<div class="amount"><input id="savings" inputmode="numeric" autocomplete="off" aria-describedby="savings-previous"><span>円</span></div>
+	<small class="previous" id="savings-previous"></small>
 	<label for="investment">投資<small>月末の評価額</small></label>
-	<div class="amount"><input id="investment" inputmode="numeric" autocomplete="off"><span>円</span></div>
+	<div class="amount"><input id="investment" inputmode="numeric" autocomplete="off" aria-describedby="investment-previous"><span>円</span></div>
+	<small class="previous" id="investment-previous"></small>
 	<label for="bonus">賞与<small>ある月だけ</small></label>
 	<div class="amount"><input id="bonus" inputmode="numeric" autocomplete="off"><span>円</span></div>
 	<button id="save" disabled>保存する</button>
 	<p id="message" role="status"></p>
+	<ul id="checks"></ul>
 </form>
 <script>
 	const FIELDS = ["salary", "savings", "investment", "bonus"];
 	const REQUIRED = ["salary", "savings", "investment"];
+	const LABELS = { salary: "給料", savings: "貯金", investment: "投資", bonus: "賞与" };
+	// 前の月とこの倍率以上違う金額は、桁の打ち間違いとみて確かめる。
+	const SUSPICIOUS_RATIO = 3;
+	const UNCATEGORIZED_URL = "https://www.notion.so/36aa4e54a1b58021a776e6a542910700?v=3d4a4e54a1b5805da755000c4a467df5";
 	const $ = (id) => document.getElementById(id);
 	let months = [];
+	// 確かめる文を出したときの入力。同じ内容でもう一度押されたら保存する。
+	let confirming = "";
 
 	const digits = (text) => text.normalize("NFKC").replace(/[^\d]/g, "");
 	// 未入力（null）の項目は、google.script.run を通ると項目ごと消えて undefined になる。
@@ -65,6 +80,55 @@
 	function fill() {
 		const item = months.find(({ month }) => month === $("month").value);
 		for (const field of FIELDS) $(field).value = format(item[field]);
+		for (const field of REQUIRED) {
+			const previous = item.previous?.[field];
+			$(`${field}-previous`).textContent = typeof previous === "number" ? `前の月 ${format(previous)}円` : "";
+		}
+		renderChecks(item);
+		resetConfirm();
+	}
+
+	/** 金額のほかに、月を締める前に見ておくもの。 */
+	function renderChecks(item) {
+		const payPay = document.createElement("li");
+		payPay.textContent = item.payPayUntil
+			? `PayPayの記録：${Number(item.payPayUntil.slice(5, 7))}/${Number(item.payPayUntil.slice(8))}まで`
+			: "PayPayの記録：この月はまだありません";
+		const uncategorized = document.createElement("li");
+		if (item.uncategorized > 0) {
+			const link = document.createElement("a");
+			link.href = UNCATEGORIZED_URL;
+			link.target = "_blank";
+			link.textContent = `未分類が${item.uncategorized}件あります`;
+			uncategorized.append(link);
+		} else {
+			uncategorized.textContent = "未分類はありません";
+		}
+		$("checks").replaceChildren(payPay, uncategorized);
+	}
+
+	function resetConfirm() {
+		if (confirming) show("");
+		confirming = "";
+		$("save").textContent = "保存する";
+	}
+
+	/** 締めた月のうち、まだ埋まっていない最も古い月。 */
+	const nextUnfinished = () => months.slice(1).reverse().find((item) => !isDone(item));
+
+	/** 保存する前に確かめたいこと。なければ空文字。 */
+	function warningFor(item, input) {
+		const cleared = FIELDS.filter((field) => input[field] === "").map((field) => LABELS[field]);
+		const suspicious = REQUIRED.filter((field) => {
+			const previous = item.previous?.[field];
+			const value = input[field];
+			if (typeof value !== "number" || typeof previous !== "number" || previous === 0) return false;
+			return value >= previous * SUSPICIOUS_RATIO || value <= previous / SUSPICIOUS_RATIO;
+		}).map((field) => LABELS[field]);
+		return [
+			suspicious.length > 0 ? `${suspicious.join("と")}が前の月と大きく違います。` : "",
+			cleared.length > 0 ? `${cleared.join("と")}を空欄に戻します。` : "",
+		].join("");
 	}
 
 	function load() {
@@ -72,9 +136,7 @@
 			.withSuccessHandler((loaded) => {
 				months = loaded;
 				if (months.length === 0) return show("月次サマリのページが見つかりません。", true);
-				// 締めた月のうち、まだ埋まっていない最も古い月から始める。
-				const closed = months.slice(1).reverse();
-				renderMonths((closed.find((item) => !isDone(item)) || months[1] || months[0]).month);
+				renderMonths((nextUnfinished() || months[1] || months[0]).month);
 				$("month").disabled = false;
 				$("save").disabled = false;
 			})
@@ -83,6 +145,7 @@
 	}
 
 	for (const field of FIELDS) {
+		$(field).addEventListener("input", resetConfirm);
 		$(field).addEventListener("blur", () => { $(field).value = format(digits($(field).value)); });
 	}
 	$("month").addEventListener("change", () => { show(""); fill(); });
@@ -91,12 +154,20 @@
 		event.preventDefault();
 		const item = months.find(({ month }) => month === $("month").value);
 		const input = { month: item.month };
-		// 変えた項目だけを送る。空欄にしても、登録済みの金額は消えない。
+		// 変えた項目だけを送る。登録済みの金額を消したときは、空文字で送って空欄に戻す。
 		for (const field of FIELDS) {
 			const value = digits($(field).value);
+			if (value === "" && typeof item[field] === "number") input[field] = "";
 			if (value !== "" && Number(value) !== item[field]) input[field] = Number(value);
 		}
 		if (Object.keys(input).length === 1) return show("変更はありません。");
+
+		const warning = warningFor(item, input);
+		if (warning && confirming !== JSON.stringify(input)) {
+			confirming = JSON.stringify(input);
+			$("save").textContent = "このまま保存する";
+			return show(`${warning}よければもう一度押してください。`);
+		}
 
 		$("save").disabled = true;
 		$("month").disabled = true;
@@ -109,8 +180,13 @@
 		google.script.run
 			.withSuccessHandler(() => {
 				Object.assign(item, input);
-				renderMonths(item.month);
-				finish("保存しました。");
+				const newer = months[months.indexOf(item) - 1];
+				if (newer) newer.previous = { ...newer.previous, ...input };
+				// 入力し終えた月なら、残っている次の月へ進む。
+				const next = isDone(item) ? nextUnfinished() : undefined;
+				renderMonths((next || item).month);
+				const nameOf = ({ month }) => `${Number(month.slice(5))}月`;
+				finish(next ? `${nameOf(item)}を保存しました。続けて${nameOf(next)}を入力できます。` : "保存しました。");
 			})
 			.withFailureHandler((error) => finish(error.message, true))
 			.saveMonth(input);

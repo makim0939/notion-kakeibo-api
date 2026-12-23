@@ -33,13 +33,10 @@ export const amountSchema = z.preprocess(
 		return Number.isNaN(parsed) ? value : parsed;
 	},
 	z
-		.number("amount must be a number")
-		.int("amount must be an integer")
-		.refine((amount) => amount !== 0, "amount must be not zero")
-		.refine(
-			(amount) => Math.abs(amount) <= EXPENSE_AMOUNT_MAX,
-			`amount must be between -${EXPENSE_AMOUNT_MAX} and ${EXPENSE_AMOUNT_MAX}`,
-		),
+		.number("金額を数字で入れてください。")
+		.int("金額は円単位の整数で入れてください。")
+		.refine((amount) => amount !== 0, "金額は0円以外で入れてください。")
+		.refine((amount) => Math.abs(amount) <= EXPENSE_AMOUNT_MAX, "金額の桁が多すぎます。"),
 );
 
 /** 購入日。YYYY/MM/DD 表記も受け付け、存在しない日付は弾く。 */
@@ -52,8 +49,8 @@ const dateSchema = z.preprocess(
 	},
 	z
 		.string()
-		.regex(/^\d{4}-\d{2}-\d{2}$/, "date must be YYYY-MM-DD")
-		.refine(isValidDate, "date must be an existing calendar date"),
+		.regex(/^\d{4}-\d{2}-\d{2}$/, "日付は 2026-12-24 の形で入れてください。")
+		.refine(isValidDate, "存在しない日付です。"),
 );
 
 /**
@@ -63,22 +60,24 @@ const dateSchema = z.preprocess(
  */
 export const expenseSchema = z.object({
 	name: z
-		.string("name is required")
+		.string("名前を入れてください。")
 		.trim()
-		.min(1, "name is required")
-		.max(EXPENSE_NAME_MAX_LENGTH, `name must be ${EXPENSE_NAME_MAX_LENGTH} characters or less`),
+		.min(1, "名前を入れてください。")
+		.max(EXPENSE_NAME_MAX_LENGTH, `名前は${EXPENSE_NAME_MAX_LENGTH}文字以内で入れてください。`),
 
 	amount: amountSchema,
 
 	// クライアントは選択肢から送る想定なので、表記ゆれの吸収はしない。
 	paymentMethod: z
-		.enum(PAYMENT_METHODS, `paymentMethod must be one of: ${PAYMENT_METHODS.join(", ")}`)
+		.enum(PAYMENT_METHODS, `支払い方法は次のどれかにしてください：${PAYMENT_METHODS.join("、")}`)
 		.optional()
 		.default(DEFAULT_PAYMENT_METHOD),
 
 	date: dateSchema.optional(),
 
-	category: z.enum(EXPENSE_CATEGORIES, `category must be one of: ${EXPENSE_CATEGORIES.join(", ")}`).optional(),
+	category: z
+		.enum(EXPENSE_CATEGORIES, `カテゴリは次のどれかにしてください：${EXPENSE_CATEGORIES.join("、")}`)
+		.optional(),
 });
 
 export type ExpenseInput = z.infer<typeof expenseSchema>;

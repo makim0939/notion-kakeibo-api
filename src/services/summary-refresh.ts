@@ -1,6 +1,7 @@
 import type { Bindings } from "../env";
 import { currentMonthInJst, monthRange, nowInJst, previousMonth } from "../lib/date";
 import { describeError, log } from "../lib/log";
+import type { MonthlyExpense } from "../types/expense";
 import type { ExpenseBreakdown } from "./expense-breakdown";
 import { breakdownExpenses } from "./expense-breakdown";
 import type { SummarySectionStatus } from "./notion";
@@ -39,11 +40,11 @@ export async function refreshSummaryPage(notionService: NotionService, pageId: s
 		await focusExpenseView(notionService, pageId, month);
 	}
 
-	const breakdown = month === null ? null : await loadBreakdown(notionService, month);
+	const { breakdown, cardRecordedUntil } = await loadExpenses(notionService, month);
 	const updatedAt = nowInJst();
 	const { status } = await notionService.replaceSummarySection(
 		pageId,
-		renderSummaryBlocks(values, breakdown, updatedAt),
+		renderSummaryBlocks(values, breakdown, updatedAt, cardRecordedUntil),
 	);
 
 	return { pageId, title: values.title, month, status, updatedAt };
@@ -91,17 +92,35 @@ async function focusExpenseView(notionService: NotionService, pageId: string, mo
  * 前月分も読むのはカテゴリごとの増減を出すため。
  * ここで失敗しても資産推移などは出せるので、握りつぶして null を返す。
  */
-async function loadBreakdown(notionService: NotionService, month: string): Promise<ExpenseBreakdown | null> {
+async function loadExpenses(
+	notionService: NotionService,
+	month: string | null,
+): Promise<{ breakdown: ExpenseBreakdown | null; cardRecordedUntil: string | null }> {
+	if (month === null) {
+		return { breakdown: null, cardRecordedUntil: null };
+	}
 	try {
 		const [current, previous] = await Promise.all([
 			notionService.queryExpensesInMonth(month),
 			notionService.queryExpensesInMonth(previousMonth(month)),
 		]);
-		return breakdownExpenses(current.items, previous.items, current.truncated);
+		return {
+			breakdown: breakdownExpenses(current.items, previous.items, current.truncated),
+			// 取り込みが止まったことに気づくための表示なので、終わった月には出さない。
+			cardRecordedUntil: month === currentMonthInJst() ? latestCardRecord(current.items) : null,
+		};
 	} catch (error) {
 		log("warn", "expense_breakdown_unavailable", { month, ...describeError(error) });
-		return null;
+		return { breakdown: null, cardRecordedUntil: null };
 	}
+}
+
+/** メール・通知・タッチ決済から自動で記録した支出のうち、最も新しい日付。 */
+export function latestCardRecord(expenses: MonthlyExpense[]): string | null {
+	const dates = expenses.flatMap(({ date, note }) =>
+		date !== null && /^(確定|速報|Suica|通知|タッチ):/m.test(note) ? [date] : [],
+	);
+	return dates.sort().at(-1) ?? null;
 }
 
 /**

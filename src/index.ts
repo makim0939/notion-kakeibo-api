@@ -9,7 +9,7 @@ import { expensesRoute } from "./routes/expenses";
 import { importsRoute } from "./routes/imports";
 import { monthlyRoute } from "./routes/monthly";
 import { summaryRoute } from "./routes/summary";
-import { runMonthlyUpkeep } from "./services/monthly-upkeep";
+import { categorizeLearnedExpenses, runMonthlyUpkeep } from "./services/monthly-upkeep";
 import { createNotionServiceFromEnv, refreshRecentSummaries, refreshSummaryPage } from "./services/summary-refresh";
 import { EXPENSE_CATEGORIES, PAYMENT_METHODS, UNCATEGORIZED } from "./types/expense";
 
@@ -53,8 +53,10 @@ app.onError((err, c) => {
 				...buildErrorBody(
 					"notion_error",
 					rateLimited
-						? "Notion API の制限により処理できませんでした。時間をおいて再試行してください。"
-						: "Notion API との連携に失敗しました。",
+						? "Notionが混み合っています。少し待ってから、もう一度お試しください。"
+						: timedOut
+							? "Notionから返事がありませんでした。登録できたかをNotionで確認してから、もう一度お試しください。"
+							: "Notionでの処理に失敗しました。続くときは、Notionの列名や接続の設定を確認してください。",
 					requestId,
 				),
 				// 原因の切り分け用。Notion のエラーコードで、機密情報は含まない。
@@ -66,7 +68,7 @@ app.onError((err, c) => {
 
 	log("error", "unhandled_error", { requestId, ...describeError(err) });
 
-	return c.json(buildErrorBody("internal_error", "サーバ内部でエラーが発生しました。", requestId), 500);
+	return c.json(buildErrorBody("internal_error", "エラーが起きました。もう一度お試しください。", requestId), 500);
 });
 
 /** wrangler.jsonc の crons と揃える。 */
@@ -76,15 +78,19 @@ async function scheduled(event: ScheduledController, env: Bindings) {
 	await (event.cron === UPKEEP_CRON ? runUpkeep(event, env) : refreshSummaries(event, env));
 }
 
-/** 定期実行。リレーションを補完し、あとから支出が変わった過去の月のサマリを作り直す。 */
+/** 定期実行。リレーションと未分類のカテゴリを補完し、あとから支出が変わった過去の月のサマリを作り直す。 */
 async function runUpkeep(event: ScheduledController, env: Bindings) {
 	try {
 		const notionService = createNotionServiceFromEnv(env);
 		const result = await runMonthlyUpkeep(notionService);
+		let categorized = 0;
 		if (result.stalePageId !== null) {
 			await refreshSummaryPage(notionService, result.stalePageId);
+		} else {
+			// サマリの作り直しと重なると呼び出し回数の上限に近づくので、ない回にだけ行う。
+			categorized = await categorizeLearnedExpenses(notionService);
 		}
-		log("info", "upkeep_cron", { cron: event.cron, ...result });
+		log("info", "upkeep_cron", { cron: event.cron, ...result, categorized });
 	} catch (error) {
 		log("error", "upkeep_cron_failed", { cron: event.cron, ...describeError(error) });
 	}

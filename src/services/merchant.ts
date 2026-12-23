@@ -9,7 +9,8 @@ type MerchantRule = {
 	keywords: string[];
 	/** 家計簿に載せる支出名。 */
 	name: string;
-	category: ExpenseCategory;
+	/** 店名だけではカテゴリが決まらない店では省く。 */
+	category?: ExpenseCategory;
 };
 
 export type Merchant = {
@@ -47,7 +48,21 @@ const MERCHANT_RULES: MerchantRule[] = [
 	{ keywords: ["インフォリッチ", CHARGING_SPOT], name: CHARGING_SPOT, category: "遊び費" },
 	{ keywords: ["anthropic", "claude"], name: "Claude", category: "仕事勉強費" },
 	{ keywords: ["ゾゾタウン", "zozo"], name: "ZOZOTOWN", category: "生活費" },
+	{ keywords: ["チケットピア", "チケットぴあ"], name: "チケットぴあ", category: "遊び費" },
+	{ keywords: ["アマゾンプライム", "amazon prime"], name: "Amazonプライム" },
+	{ keywords: ["amazon", "アマゾン"], name: "Amazon" },
+	{ keywords: ["apple com bill", "apple.com/bill"], name: "Apple" },
+	{ keywords: ["イオングループ"], name: "イオン" },
+	{ keywords: ["楽天ペイ加盟店"], name: "楽天ペイの店" },
 ];
+
+/** 買うものが毎回違うので、前回のカテゴリを次に使えない店。 */
+const MIXED_MERCHANTS = ["Amazon", "Apple", "イオン", "楽天ペイの店"];
+
+/** 前回のカテゴリを、同じ名前・同じ店の支出にそのまま使ってよいか。 */
+export function isMixedMerchant(name: string): boolean {
+	return MIXED_MERCHANTS.includes(name);
+}
 
 export function resolveMerchant(raw: string): Merchant {
 	const cleaned = cleanMerchantName(raw);
@@ -55,6 +70,11 @@ export function resolveMerchant(raw: string): Merchant {
 	const rule = MERCHANT_RULES.find(({ keywords }) => keywords.some((keyword) => folded.includes(foldKana(keyword))));
 
 	return rule ? { name: rule.name, category: rule.category } : { name: cleaned };
+}
+
+/** 明細の利用先を、同じ店どうしで一致する文字列にする。 */
+export function merchantKey(raw: string): string {
+	return foldKana(cleanMerchantName(raw));
 }
 
 /** 半角カナや決済代行の接頭辞を整えて、読める名前にする。 */

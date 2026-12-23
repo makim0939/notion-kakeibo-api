@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MonthlyUpkeepStore, SummaryPageLink, UnlinkedIncome } from "../src/services/monthly-upkeep";
-import { findRecurringExpenses, runMonthlyUpkeep } from "../src/services/monthly-upkeep";
+import { categorizeLearnedExpenses, findRecurringExpenses, runMonthlyUpkeep } from "../src/services/monthly-upkeep";
 import type { RecordedExpense } from "../src/types/expense";
 
 const NOW = new Date("2027-01-05T00:30:00Z");
@@ -98,5 +98,43 @@ describe("毎月同じ現金の支払い", () => {
 		expect(findRecurringExpenses([...rents.slice(1), paid("2026-10-27", "家賃", 49000)], today)).toEqual([]);
 		expect(findRecurringExpenses([...rents.slice(1), paid("2026-10-27", "家賃", 50000, "カード")], today)).toEqual([]);
 		expect(findRecurringExpenses([...rents, paid("2027-01-25", "家賃", 51000)], today)).toEqual([]);
+	});
+});
+
+describe("未分類の付け直し", () => {
+	it("同じ名前・同じ店が分類されたものだけに反映する", async () => {
+		const expense = (name: string, note: string): RecordedExpense => ({
+			pageId: name,
+			name,
+			note,
+			amount: 100,
+			category: "未分類",
+			date: "2026-12-13",
+			paymentMethod: "カード",
+		});
+		const updated: unknown[] = [];
+		const count = await categorizeLearnedExpenses(
+			{
+				queryUncategorizedExpenses: async () => [
+					expense("損害保険ジャパン 保険料", "速報:a#1\n確定:b#1 損害保険ジャパン 保険料"),
+					expense("PayPay送金 A", "PayPay:1 PayPay送金 A"),
+					expense("Amazon", "確定:c#1 AMAZON.CO.JP"),
+					expense("昼ごはんパン屋", ""),
+				],
+				fetchExpenseCategoryRecords: async () => [
+					{ 名前: "ちょいのり保険", カテゴリ: "遊び費", 照合キー: "確定:d#1 損害保険ジャパン 保険料" },
+					{ 名前: "PayPay送金 A", カテゴリ: "生活費", 照合キー: "" },
+					{ 名前: "Amazon", カテゴリ: "生活費", 照合キー: "確定:e#1 AMAZON.CO.JP" },
+					{ 名前: "パン屋", カテゴリ: "日用・食費" },
+				],
+				updateExpensePage: async (pageId, patch) => void updated.push([pageId, patch]),
+			},
+			NOW,
+		);
+		expect(count).toBe(2);
+		expect(updated).toEqual([
+			["損害保険ジャパン 保険料", { category: "遊び費" }],
+			["PayPay送金 A", { category: "生活費" }],
+		]);
 	});
 });

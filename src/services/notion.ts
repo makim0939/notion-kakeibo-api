@@ -1,5 +1,5 @@
 import type { BlockObjectRequest, PageObjectResponse, QueryDataSourceResponse } from "@notionhq/client";
-import { Client } from "@notionhq/client";
+import { APIErrorCode, Client, isNotionClientError } from "@notionhq/client";
 import { monthRange } from "../lib/date";
 import { describeError, log } from "../lib/log";
 import type {
@@ -9,7 +9,7 @@ import type {
 	MonthlyExpense,
 	RecordedExpense,
 } from "../types/expense";
-import { UNCATEGORIZED } from "../types/expense";
+import { AWAITING_MERCHANT, UNCATEGORIZED } from "../types/expense";
 import type { SummaryValues } from "../types/summary";
 import { ACHIEVED_MARK, SUMMARY_PROPERTY } from "../types/summary";
 import type { RecordedIncome, SummaryAssets } from "./monthly-input";
@@ -98,6 +98,10 @@ export function createNotionService(config: NotionServiceConfig) {
 		updateExpensePage: (pageId: string, patch: ExpensePatch) => updateExpensePage(notion, pageId, patch),
 		queryRecordedExpenses: (from: string, toExclusive: string, name?: string) =>
 			queryRecordedExpenses(notion, dataSourceId, from, toExclusive, name),
+		queryUncategorizedExpenses: (from: string, toExclusive: string) =>
+			queryExpensesToReview(notion, dataSourceId, from, toExclusive, { includePayPay: false }),
+		queryExpensesToReview: (from: string, toExclusive: string) =>
+			queryExpensesToReview(notion, dataSourceId, from, toExclusive, { includePayPay: true }),
 		fetchExpenseCategoryRecords: (limit: number) => fetchExpenseCategoryRecords(notion, dataSourceId, limit),
 		fetchSummaryIdByDate: (date: Date) => fetchSummaryIdByDate(notion, summaryDataSourceId, date),
 		fetchSummaryValues: (pageId: string) => fetchSummaryValues(notion, pageId, summaryDataSourceId),
@@ -124,9 +128,9 @@ export function createNotionService(config: NotionServiceConfig) {
 			querySummaryAssets(notion, summaryDataSourceId, from, toExclusive),
 		queryIncomes: (from: string, toExclusive: string) =>
 			queryIncomes(notion, config.incomeDataSourceId, from, toExclusive),
-		updateSummaryAssets: (pageId: string, assets: { savings?: number; investment?: number }) =>
+		updateSummaryAssets: (pageId: string, assets: { savings?: number | null; investment?: number | null }) =>
 			updateSummaryAssets(notion, pageId, assets),
-		updateIncomeAmount: async (pageId: string, amount: number) => {
+		updateIncomeAmount: async (pageId: string, amount: number | null) => {
 			await notion.pages.update({ page_id: pageId, properties: { 金額: { number: amount } } });
 		},
 		createIncome: (income: { name: string; amount: number; date: string }, summaryPageId: string) =>
@@ -134,48 +138,77 @@ export function createNotionService(config: NotionServiceConfig) {
 	};
 }
 
+/** 自動取り込みの照合キーを書く列。本人のメモと混ざらないよう「備考」とは分けている。 */
+const NOTE_PROPERTY = "照合キー";
+/** 列名を変えるまでの間、照合キーを書いている列。 */
+const LEGACY_NOTE_PROPERTY = "備考";
+
+/** 照合キーの列名が変わる前でも後でも書けるようにする。存在しない列名は、何も書かれずにエラーになる。 */
+async function withNoteProperty<T>(write: (property: string) => Promise<T>): Promise<T> {
+	try {
+		return await write(NOTE_PROPERTY);
+	} catch (error) {
+		if (!isNotionClientError(error) || error.code !== APIErrorCode.ValidationError) {
+			throw error;
+		}
+		return write(LEGACY_NOTE_PROPERTY);
+	}
+}
+
+function noteOf(properties: PageObjectResponse["properties"]): string | null {
+	const note = properties[NOTE_PROPERTY] ?? properties[LEGACY_NOTE_PROPERTY];
+	return note?.type === "rich_text" ? note.rich_text.map((part) => part.plain_text).join("") : null;
+}
+
+const richTextOf = (content: string) => ({ rich_text: content ? [{ text: { content } }] : [] });
+
 export async function createExpensePage(
 	notion: Client,
 	databaseId: string,
 	expense: ExpenseRequest,
 	summaryPageId: string | null,
 ): Promise<NotionCreatePageResponse> {
-	const response = await notion.pages.create({
-		parent: {
-			database_id: databaseId,
-		},
-		properties: {
-			名前: {
-				title: [{ text: { content: expense.name } }],
+	const create = (noteProperty: string) =>
+		notion.pages.create({
+			parent: {
+				database_id: databaseId,
 			},
-			金額: { number: expense.amount },
-			支払い方法: { select: { name: expense.paymentMethod } },
-			購入日: { date: { start: expense.date } },
-			カテゴリ: { select: { name: expense.category ?? UNCATEGORIZED } },
-			...(expense.note ? { 備考: { rich_text: [{ text: { content: expense.note } }] } } : {}),
-			...(summaryPageId ? { 月次サマリ: { relation: [{ id: summaryPageId }] } } : {}),
-		},
-	});
+			properties: {
+				名前: {
+					title: [{ text: { content: expense.name } }],
+				},
+				金額: { number: expense.amount },
+				支払い方法: { select: { name: expense.paymentMethod } },
+				購入日: { date: { start: expense.date } },
+				カテゴリ: { select: { name: expense.category ?? UNCATEGORIZED } },
+				...(expense.note ? { [noteProperty]: richTextOf(expense.note) } : {}),
+				...(summaryPageId ? { 月次サマリ: { relation: [{ id: summaryPageId }] } } : {}),
+			},
+		});
+	const response = await (expense.note ? withNoteProperty(create) : create(NOTE_PROPERTY));
 
 	return { id: response.id, url: "url" in response ? response.url : null };
 }
 
 /** 登録済みの支出を書き換える。指定しなかった項目には触れない。 */
 export async function updateExpensePage(notion: Client, pageId: string, patch: ExpensePatch): Promise<void> {
-	await notion.pages.update({
-		page_id: pageId,
-		properties: {
-			...(patch.name === undefined ? {} : { 名前: { title: [{ text: { content: patch.name } }] } }),
-			...(patch.amount === undefined ? {} : { 金額: { number: patch.amount } }),
-			...(patch.category === undefined ? {} : { カテゴリ: { select: { name: patch.category } } }),
-			...(patch.note === undefined ? {} : { 備考: { rich_text: [{ text: { content: patch.note } }] } }),
-		},
-	});
+	const { note } = patch;
+	const update = (noteProperty: string) =>
+		notion.pages.update({
+			page_id: pageId,
+			properties: {
+				...(patch.name === undefined ? {} : { 名前: { title: [{ text: { content: patch.name } }] } }),
+				...(patch.amount === undefined ? {} : { 金額: { number: patch.amount } }),
+				...(patch.category === undefined ? {} : { カテゴリ: { select: { name: patch.category } } }),
+				...(note === undefined ? {} : { [noteProperty]: richTextOf(note) }),
+			},
+		});
+	await (note === undefined ? update(NOTE_PROPERTY) : withNoteProperty(update));
 }
 
 /**
  * 期間内の支出を、照合に必要な項目つきで取得する。name を渡すと、その名前の支出だけに絞る。
- * 取りこぼすと二重登録になるため、「備考」が読めない・件数が多すぎる場合は
+ * 取りこぼすと二重登録になるため、「照合キー」が読めない・件数が多すぎる場合は
  * 空扱いにせずエラーにする。
  */
 export async function queryRecordedExpenses(
@@ -201,24 +234,51 @@ export async function queryRecordedExpenses(
 		throw new Error("too many expenses to reconcile");
 	}
 
-	return pages.map((page) => {
-		const { 名前: name, 金額: amount, カテゴリ: category, 支払い方法: method, 備考: note } = page.properties;
-		const date = extractDateStart(page.properties.購入日);
+	return pages.map(toRecordedExpense);
+}
 
-		if (name?.type !== "title" || amount?.type !== "number" || note?.type !== "rich_text" || date === null) {
-			throw new Error("expense database schema is not supported: 名前・金額・購入日・備考 are required");
-		}
-
-		return {
-			pageId: page.id,
-			name: extractTitle(name) ?? "",
-			amount: amount.number ?? 0,
-			category: category?.type === "select" ? (category.select?.name ?? UNCATEGORIZED) : UNCATEGORIZED,
-			date,
-			paymentMethod: method?.type === "select" ? (method.select?.name ?? null) : null,
-			note: note.rich_text.map((part) => part.plain_text).join(""),
-		};
+/** 期間内の支出のうち、入力画面と未分類の見直しに使うもの（未分類か PayPay 払い）だけを取得する。 */
+export async function queryExpensesToReview(
+	notion: Client,
+	dataSourceId: string,
+	from: string,
+	toExclusive: string,
+	{ includePayPay }: { includePayPay: boolean },
+): Promise<RecordedExpense[]> {
+	const uncategorized = { property: "カテゴリ", select: { equals: UNCATEGORIZED } };
+	const pages = await fetchDataSourcePages(notion, {
+		data_source_id: dataSourceId,
+		filter: {
+			and: [
+				{ property: "購入日", date: { on_or_after: from } },
+				{ property: "購入日", date: { before: toExclusive } },
+				includePayPay
+					? { or: [uncategorized, { property: "支払い方法", select: { equals: "PayPay" } }] }
+					: uncategorized,
+			],
+		},
 	});
+	return pages.map(toRecordedExpense);
+}
+
+function toRecordedExpense(page: PageObjectResponse): RecordedExpense {
+	const { 名前: name, 金額: amount, カテゴリ: category, 支払い方法: method } = page.properties;
+	const date = extractDateStart(page.properties.購入日);
+	const note = noteOf(page.properties);
+
+	if (name?.type !== "title" || amount?.type !== "number" || note === null || date === null) {
+		throw new Error("expense database schema is not supported: 名前・金額・購入日・照合キー are required");
+	}
+
+	return {
+		pageId: page.id,
+		name: extractTitle(name) ?? "",
+		amount: amount.number ?? 0,
+		category: category?.type === "select" ? (category.select?.name ?? UNCATEGORIZED) : UNCATEGORIZED,
+		date,
+		paymentMethod: method?.type === "select" ? (method.select?.name ?? null) : null,
+		note,
+	};
 }
 
 /**
@@ -241,8 +301,10 @@ export async function fetchExpenseCategoryRecords(
 		{
 			data_source_id: dataSourceId,
 			filter: {
-				property: "カテゴリ",
-				select: { does_not_equal: UNCATEGORIZED },
+				and: [UNCATEGORIZED, AWAITING_MERCHANT].map((category) => ({
+					property: "カテゴリ",
+					select: { does_not_equal: category },
+				})),
 			},
 			sorts: [{ property: "購入日", direction: "descending" }],
 		},
@@ -258,6 +320,7 @@ export async function fetchExpenseCategoryRecords(
 			{
 				名前: page.properties.名前.title[0]?.plain_text,
 				カテゴリ: page.properties.カテゴリ.select.name,
+				照合キー: noteOf(page.properties) ?? "",
 			},
 		];
 	});
@@ -875,7 +938,7 @@ export async function querySummaryAssets(
 async function updateSummaryAssets(
 	notion: Client,
 	pageId: string,
-	{ savings, investment }: { savings?: number; investment?: number },
+	{ savings, investment }: { savings?: number | null; investment?: number | null },
 ): Promise<void> {
 	await notion.pages.update({
 		page_id: pageId,
@@ -1006,6 +1069,7 @@ export async function queryExpensesInMonth(
 			amount: properties.金額.number ?? 0,
 			category: properties.カテゴリ.select?.name ?? UNCATEGORIZED,
 			date: properties.購入日.date?.start.slice(0, 10) ?? null,
+			note: noteOf(page.properties) ?? "",
 		});
 	}
 

@@ -70,9 +70,9 @@ updateSummary -- 毎時トリガー --> KakeiboDB
 {
   "success": false,
   "code": "validation_error",
-  "message": "amount must be not zero",
+  "message": "金額は0円以外で入れてください。",
   "requestId": "9baff8f9-7f5b-4428-93d0-d5c0954d477c",
-  "errors": [{ "field": "amount", "message": "amount must be not zero" }]
+  "errors": [{ "field": "amount", "message": "金額は0円以外で入れてください。" }]
 }
 ```
 

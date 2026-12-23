@@ -27,7 +27,7 @@ export const apiKeyAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
 			path: new URL(c.req.url).pathname,
 			hasCredential: Boolean(provided),
 		});
-		return c.json(buildErrorBody("unauthorized", "認証に失敗しました。", requestId), 401);
+		return c.json(buildErrorBody("unauthorized", "APIキーが違います。設定を確認してください。", requestId), 401);
 	}
 
 	await next();

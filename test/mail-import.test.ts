@@ -105,7 +105,7 @@ describe("resolveMerchant", () => {
 
 	it("規則にない店は整えた名前だけを返す", () => {
 		expect(resolveMerchant("楽天ＳＰ　テスト　ﾊﾟﾝ")).toEqual({ name: "テスト パン" });
-		expect(resolveMerchant("楽天ＳＰ　楽天ペイ加盟店")).toEqual({ name: "楽天ペイ加盟店" });
+		expect(resolveMerchant("楽天ＳＰ　楽天ペイ加盟店")).toEqual({ name: "楽天ペイの店" });
 	});
 });
 
@@ -115,7 +115,7 @@ describe("importPaymentMail", () => {
 	it("速報版で仮登録し、確定版で店名とカテゴリを埋める", async () => {
 		const { store, rows } = fakeStore();
 		await importPaymentMail(store, "a", { kind: "flash", charges: [charge("2026-12-06", 2427)] });
-		expect(rows[0]).toMatchObject({ name: PENDING_NAME, category: "未分類" });
+		expect(rows[0]).toMatchObject({ name: PENDING_NAME, category: "確認中" });
 
 		const result = await importPaymentMail(store, "b", {
 			kind: "confirmed",

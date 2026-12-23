@@ -26,6 +26,7 @@ const CATEGORY_COLOR: Record<string, NotionColor> = {
 	特別費: "pink",
 	投資: "brown",
 	未分類: "gray",
+	確認中: "gray",
 };
 
 /** カテゴリ色が未登録の場合の色。 */
@@ -53,13 +54,14 @@ export function renderSummaryBlocks(
 	values: SummaryValues,
 	breakdown: ExpenseBreakdown | null = null,
 	updatedAt = "",
+	cardRecordedUntil: string | null = null,
 ): BlockObjectRequest[] {
 	return [
 		paragraph([{ text: buildMarkerText(updatedAt), color: "gray" }]),
 		goalCallout(values),
 		...assetBlocks(values),
 		divider(),
-		...balanceBlocks(values),
+		...balanceBlocks(values, cardRecordedUntil),
 		...categoryBlocks(breakdown),
 	];
 }
@@ -69,7 +71,7 @@ function goalCallout(values: SummaryValues): BlockObjectRequest {
 	const todos: BlockObjectRequest[] = [];
 
 	if (values.expenseGoal !== null) {
-		todos.push(todo(`生活費を除き出費を${groupDigits(values.expenseGoal)}円で抑える`, values.expenseGoalAchieved));
+		todos.push(todo(`住居・食費以外を${groupDigits(values.expenseGoal)}円以内にする`, values.expenseGoalAchieved));
 	}
 	if (values.savingsGoal !== null) {
 		todos.push(todo(`${groupDigits(values.savingsGoal)}円貯金する`, values.savingsGoalAchieved));
@@ -78,16 +80,13 @@ function goalCallout(values: SummaryValues): BlockObjectRequest {
 		// 投資には達成判定の数式が無いので、前月差から自分で判定する。
 		const increase = difference(values.investment, values.previousInvestment);
 		todos.push(
-			todo(
-				`${groupDigits(values.investmentGoal)}円投資信託に積み立てる`,
-				increase !== null && increase >= values.investmentGoal,
-			),
+			todo(`${groupDigits(values.investmentGoal)}円投資する`, increase !== null && increase >= values.investmentGoal),
 		);
 	}
 
 	return {
 		callout: {
-			rich_text: richText([{ text: "目標達成状況", color: HEADING_COLOR }]),
+			rich_text: richText([{ text: "今月の目標", color: HEADING_COLOR }]),
 			icon: { emoji: "⛳" },
 			children: todos.length === 0 ? [paragraph([{ text: "目標が未設定です。" }])] : todos,
 		},
@@ -98,27 +97,38 @@ function goalCallout(values: SummaryValues): BlockObjectRequest {
 function assetBlocks(values: SummaryValues): BlockObjectRequest[] {
 	return [
 		heading("資産推移"),
-		paragraph(transition(values.previousTotalAssets, currentTotalAssets(values))),
+		paragraph(
+			transition(
+				totalOf(values.previousTotalAssets, values.previousSavings, values.previousInvestment),
+				totalOf(values.totalAssets, values.savings, values.investment),
+			),
+		),
 		columns([
-			[heading3("貯金口座"), paragraph(transition(values.previousSavings, values.savings))],
-			[heading3("積立投信"), paragraph(transition(values.previousInvestment, values.investment))],
+			[heading3("貯金"), paragraph(transition(values.previousSavings, values.savings))],
+			[heading3("投資"), paragraph(transition(values.previousInvestment, values.investment))],
 		]),
 	];
 }
 
 /** 収支。ラベルの「：」を縦に揃えたいので、短い「収支」だけ空白で幅を合わせる。 */
-function balanceBlocks(values: SummaryValues): BlockObjectRequest[] {
+function balanceBlocks(values: SummaryValues, cardRecordedUntil: string | null): BlockObjectRequest[] {
+	// 総収入は金額の空いた行だけでも 0 になる。収入が0円の月はないので、未入力として扱う。
+	const income = values.income === 0 ? null : values.income;
 	const expense: Span[] = [{ text: `総支出：${yen(values.expense)}` }];
 
 	if (values.discretionaryExpense !== null) {
 		expense.push({ text: "\n" }, { text: `うち住居・食費以外：${yen(values.discretionaryExpense)}`, color: "gray" });
 	}
+	if (cardRecordedUntil !== null) {
+		const [, month, day] = cardRecordedUntil.split("-").map(Number);
+		expense.push({ text: "\n" }, { text: `カードの記録：${month}/${day}まで`, color: "gray" });
+	}
 
 	return [
 		heading("収支"),
-		paragraph([{ text: `総収入：${yen(values.income)}` }]),
+		paragraph([{ text: `総収入：${yen(income)}` }]),
 		paragraph(expense),
-		paragraph([{ text: "収支    ：" }, ...signed(difference(values.income, values.expense))]),
+		paragraph([{ text: "収支    ：" }, ...signed(difference(income, values.expense))]),
 		divider(),
 	];
 }
@@ -151,7 +161,7 @@ function categoryBlocks(breakdown: ExpenseBreakdown | null): BlockObjectRequest[
 			: [
 					paragraph([
 						{
-							text: `※ 積立投資 ${groupDigits(breakdown.investment)} 円 は資産の移動なので支出に含めていません。`,
+							text: `積立投資 ${groupDigits(breakdown.investment)} 円は支出に含みません。`,
 							color: "gray",
 						},
 					]),
@@ -192,11 +202,8 @@ function bar(value: number, max: number, color: NotionColor): Span[] {
  * 「💰総資産」は貯金＋投資の数式なので、両方未入力でも 0 が入る。
  * 「未入力 → 0 円」と出るのは紛らわしいため、内訳が両方空なら未入力として扱う。
  */
-function currentTotalAssets(values: SummaryValues): number | null {
-	if (values.savings === null && values.investment === null) {
-		return null;
-	}
-	return values.totalAssets;
+function totalOf(total: number | null, savings: number | null, investment: number | null): number | null {
+	return savings === null && investment === null ? null : total;
 }
 
 /** 「前月 → 今月 (増減)」の1行。前月をグレーに落として、今月の数字を目立たせる。 */
