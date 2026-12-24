@@ -35,7 +35,7 @@ export type PayPayNotice = {
 
 /**
  * PayPay アプリの通知を読む。取引の知らせでなければ null を返す。
- * 残高払いの通知の文面は公開されていないので、言い方の違いを広めに受け、読めなかった項目は null で返す。
+ * 送金と受け取りの通知の文面は未確認なので、言い方の違いを広めに受け、読めなかった項目は null で返す。
  */
 export function parsePayPayNotice(input: { title: string; body: string }, now: Date = new Date()): PayPayNotice | null {
 	const text = `${input.title}\n${input.body}`.normalize("NFKC").replace(/[^\S\n]+/g, " ");

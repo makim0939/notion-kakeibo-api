@@ -3,7 +3,7 @@ import { importPayPayCsv } from "../src/services/paypay-csv";
 import { importPayPayNotice, parsePayPayNotice } from "../src/services/paypay-notification";
 import { fakeStore } from "./fake-store";
 
-// 残高払いの実際の文面は未確認。ここにあるのは、公開情報から考えた言い方。
+// 店での残高払いは実際の文面の形。ほかは、公開情報から考えた言い方。
 const NOW = new Date("2026-12-24T03:04:00Z");
 const TODAY = "2026-12-24";
 const read = (title: string, body: string) => parsePayPayNotice({ title, body }, NOW);
@@ -31,6 +31,16 @@ describe("parsePayPayNotice", () => {
 		["お支払いが完了しました", "580円 残高1,200円", null, null],
 	])("%s / %s を読む", (title, body, merchant, amount) => {
 		expect(read(title, body)).toMatchObject({ merchant, amount, date: TODAY });
+	});
+
+	it("店での残高払いの、実際の文面の形を読む", () => {
+		const body = "取引が完了しました。\n金額：580 円\n取引番号：01234567890123456789\n店舗名：パン屋";
+		expect(read("PayPay", body)).toMatchObject({
+			merchant: "パン屋",
+			amount: 580,
+			date: TODAY,
+			transactionId: "01234567890123456789",
+		});
 	});
 
 	it.each([
