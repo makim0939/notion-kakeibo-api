@@ -251,7 +251,7 @@ function keyLine(key: string, charge: MailCharge, note: string): string {
 }
 
 /** カードに請求された金額。照合キーに残っていればそれを、なければ支出の金額を使う。 */
-function billedAmount(expense: RecordedExpense): number {
+export function billedAmount(expense: RecordedExpense): number {
 	const billed = /^(?:速報|通知|Suica|楽天ペイ):.* (-?\d+)円$/m.exec(expense.note)?.[1];
 	if (billed !== undefined) {
 		return Number(billed);

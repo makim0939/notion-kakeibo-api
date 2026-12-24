@@ -7,6 +7,7 @@ import { apiKeyAuth } from "../middleware/auth";
 import { parseCardNotification } from "../services/card-notification";
 import { CashMemoError, importCashMemo } from "../services/cash-memo";
 import { expirePendingExpenses, importPaymentMail } from "../services/mail-import";
+import { importOrderMail, parseOrderMail } from "../services/order-mail";
 import { PaymentMailFormatError, parsePaymentMail } from "../services/payment-mail";
 import { importPayPayCsv, PayPayCsvError } from "../services/paypay-csv";
 import { importPayPayNotice, parsePayPayNotice } from "../services/paypay-notification";
@@ -68,11 +69,18 @@ importsRoute.post("/mail", async (c) => {
 
 	try {
 		const mail = parsePaymentMail(input);
+		const notionService = createNotionServiceFromEnv(c.env);
 		if (mail === null) {
-			return c.json({ success: true, status: "ignored" });
+			const order = parseOrderMail(input);
+			if (order === null) {
+				return c.json({ success: true, status: "ignored" });
+			}
+			const receivedAt = input.receivedAt ? new Date(input.receivedAt) : new Date();
+			const { status } = await importOrderMail(notionService, input.id, order, receivedAt);
+			log("info", "order_mail_imported", { requestId, mailId: input.id, status });
+			return c.json({ success: true, status }, status === "waiting" ? 202 : 200);
 		}
 
-		const notionService = createNotionServiceFromEnv(c.env);
 		const result = await importPaymentMail(notionService, input.id, mail);
 		const latestDate = mail.charges
 			.map((charge) => charge.date)

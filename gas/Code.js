@@ -5,9 +5,16 @@
  * スクリプトプロパティに API_URL（例: https://<worker>）と API_KEY を設定して使う。
  */
 
-const QUERY =
-	"{from:info@mail.rakuten-card.co.jp from:no-reply@mail.pay.rakuten.co.jp from:no-reply@pay.rakuten.co.jp from:order@mail.checkout.rakuten.co.jp} " +
-	"{subject:カード利用のお知らせ subject:Suica入金 subject:楽天ペイお支払い完了 subject:注文受付}";
+const PAYMENT_QUERY =
+	"({from:info@mail.rakuten-card.co.jp from:no-reply@mail.pay.rakuten.co.jp from:no-reply@pay.rakuten.co.jp from:order@mail.checkout.rakuten.co.jp} " +
+	"{subject:カード利用のお知らせ subject:Suica入金 subject:楽天ペイお支払い完了 subject:注文受付})";
+
+/** ネットの買い物の注文メール。品名と店の名前を取る。宣伝が混ざっても API が読み飛ばす。 */
+const ORDER_QUERY =
+	"({subject:注文 subject:購入 subject:買い上げ subject:明細 subject:receipt subject:order} " +
+	"-category:promotions -from:emagazine.rakuten.co.jp -from:rakuten-card.co.jp -from:rakuten-sec.co.jp)";
+
+const QUERY = `{${PAYMENT_QUERY} ${ORDER_QUERY}}`;
 
 /** 定期実行で見る期間。止まっていても、この日数以内なら自動で追いつく。 */
 const LOOKBACK = "newer_than:14d";
@@ -101,12 +108,13 @@ function listMessageIds(query) {
 }
 
 function readMail(id) {
-	const { payload } = Gmail.Users.Messages.get("me", id, { format: "full" });
+	const { payload, internalDate } = Gmail.Users.Messages.get("me", id, { format: "full" });
 	const header = (name) => (payload.headers.find((h) => h.name.toLowerCase() === name) || {}).value || "";
 	return {
 		id,
 		from: header("from"),
 		subject: header("subject"),
+		receivedAt: new Date(Number(internalDate)).toISOString(),
 		body: findBody(payload, "text/html") || findBody(payload, "text/plain"),
 	};
 }

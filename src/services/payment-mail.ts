@@ -155,12 +155,27 @@ function toAmount(value: string): number {
 
 /** HTML のタグを落とし、空白の連続を1つにまとめる。表のセル同士がくっつかないようタグは空白に置き換える。 */
 function toPlainText(body: string): string {
+	return stripTags(body).replace(BLANKS, " ");
+}
+
+/** 本文を、見た目の行に近い単位に分ける。空の行は捨てる。 */
+export function toLines(body: string): string[] {
+	const isHtml = /<(?:br|p|div|td)\b/i.test(body);
+	return stripTags(isHtml ? body.replace(/\s+/g, " ").replace(LINE_BREAKING_TAG, "\n") : body)
+		.split("\n")
+		.map((line) => line.replace(BLANKS, " ").trim())
+		.filter((line) => line !== "");
+}
+
+const BLANKS = /(?:\s|\u200b|\u200c|\u200d|\ufeff)+/g;
+const LINE_BREAKING_TAG = /<\/?(?:br|p|div|t[drh]|table|li|h\d)\b[^>]*>/gi;
+
+function stripTags(body: string): string {
 	return body
 		.replace(/<!--[\s\S]*?-->/g, " ")
 		.replace(/<(style|script|head|title)\b[\s\S]*?<\/\1>/gi, " ")
 		.replace(/<[^>]*>/g, " ")
-		.replace(/&(#x[\da-f]{1,6}|#\d{1,7}|[a-z]+);/gi, decodeEntity)
-		.replace(/(?:\s|\u200b|\u200c|\u200d|\ufeff)+/g, " ");
+		.replace(/&(#x[\da-f]{1,6}|#\d{1,7}|[a-z]+);/gi, decodeEntity);
 }
 
 const NAMED_ENTITIES: Record<string, string> = {
