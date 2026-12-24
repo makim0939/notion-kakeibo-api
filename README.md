@@ -58,7 +58,7 @@ saveMonthly -- 給料 --> IncomeDB
 | `GET` | `/categories` | 登録できるカテゴリと支払い方法の一覧 | 必要 |
 | `POST` | `/expenses` | 支出を1件登録する | 必要 |
 | `POST` | `/imports/mail` | 決済メールを1通受け取り、明細を登録する | 必要 |
-| `POST` | `/imports/notification` | 楽天カードアプリの通知を受け取り、利用の直後に仮登録する | 必要 |
+| `POST` | `/imports/notification` | 楽天カードと PayPay のアプリの通知を受け取り、利用の直後に登録する | 必要 |
 | `POST` | `/imports/cash` | 名前と金額だけで、現金の支出を登録する | 必要 |
 | `POST` | `/imports/paypay` | PayPay の取引履歴 CSV を受け取り、支払いを登録する | 必要 |
 | `GET` | `/monthly` | 直近3ヶ月の給料・賞与・貯金・投資を返す | 必要 |

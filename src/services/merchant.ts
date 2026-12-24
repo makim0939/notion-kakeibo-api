@@ -23,6 +23,12 @@ export const PLACEHOLDER_NAMES = [PENDING_NAME, HOLD_NAME, UNNAMED_PAY_STORE];
 export const PAYPAY_SENT = "PayPay送金";
 export const PAYPAY_RECEIVED = "PayPay受け取り";
 
+/** 通知に店名が見当たらない PayPay 払いの仮の名前。取引履歴の CSV が届くと店名に置き換わる。 */
+export const PAYPAY_UNNAMED = "PayPay（店名待ち）";
+
+/** 金額を読み取れなかった PayPay の通知を残す行の名前。 */
+export const PAYPAY_UNREADABLE = "PayPayの通知（読み取れず）";
+
 type MerchantRule = {
 	/** 利用先にこのどれかが含まれていれば当たり。表記ゆれは foldKana で吸収する。 */
 	keywords: string[];
@@ -99,7 +105,7 @@ const MIXED_MERCHANTS = ["Amazon", "Apple", "イオン", "ららぽーと", "ヤ
 
 /** 前回のカテゴリを、同じ名前・同じ店の支出に使えない名前か。仮の名前も、店の手がかりにならない。 */
 export function isUnlearnableName(name: string): boolean {
-	return name === EXPIRED_NAME || PLACEHOLDER_NAMES.includes(name) || MIXED_MERCHANTS.includes(name);
+	return [EXPIRED_NAME, PAYPAY_UNNAMED, PAYPAY_UNREADABLE, ...PLACEHOLDER_NAMES, ...MIXED_MERCHANTS].includes(name);
 }
 
 export function resolveMerchant(raw: string): Merchant {

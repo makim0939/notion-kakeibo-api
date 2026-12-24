@@ -59,7 +59,7 @@ const MIN_LEARNED_KEYWORD_LENGTH = 2;
 const MIN_PARTIAL_KEYWORD_LENGTH = 3;
 
 /** 照合キーのうち、店名が続くもの（「確定:<メールID>#1 店名」など）。 */
-const MERCHANT_IN_NOTE = /^(?:確定|PayPay):\S+ (.+)$/gm;
+const MERCHANT_IN_NOTE = /^(?:確定|PayPay|PayPay通知):\S+ (.+)$/gm;
 
 type KeywordEntry = {
 	/** 正規化済みキーワード。 */

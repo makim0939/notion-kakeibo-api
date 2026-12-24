@@ -1,6 +1,8 @@
 import { addDays, daysBetween, isValidDate } from "../lib/date";
+import type { RecordedExpense } from "../types/expense";
 import { createDescriber, type MailImportStore } from "./mail-import";
-import { PAYPAY_RECEIVED, PAYPAY_SENT } from "./merchant";
+import { PAYPAY_RECEIVED, PAYPAY_SENT, PAYPAY_UNNAMED } from "./merchant";
+import { PAYPAY_NOTICE_LABEL } from "./paypay-notification";
 
 const COLUMNS = {
 	date: "取引日",
@@ -146,6 +148,16 @@ export type PayPayImportResult = {
 	message: string;
 };
 
+/** 通知で登録し、まだ取引履歴と結びついていない支出か。 */
+function isFromNotice(note: string): boolean {
+	return note.startsWith(`${PAYPAY_NOTICE_LABEL}:`) && !/^PayPay:/m.test(note);
+}
+
+/** 通知に載っていた金額。割り勘などで本人が金額を直しても、同じ支払いだとわかるように使う。 */
+function billedAmount(expense: RecordedExpense): number {
+	return Number(/^[^:]+:\d+-(-?\d+)/.exec(expense.note)?.[1] ?? expense.amount);
+}
+
 /** PayPay の取引履歴を反映する。取引番号を備考に残すので、期間の重なる CSV を何度送っても増えない。 */
 export async function importPayPayCsv(store: MailImportStore, csv: string): Promise<PayPayImportResult> {
 	const { payments, others } = parsePayPayCsv(csv);
@@ -171,25 +183,34 @@ export async function importPayPayCsv(store: MailImportStore, csv: string): Prom
 				continue;
 			}
 
-			// 手入力の支出だけを相手にする。照合キーのある支出とカード払いは、別の支払いだとわかっている。
-			const byHand = recorded
+			// 通知で登録した支出と、手入力の支出だけを相手にする。ほかの照合キーのある支出とカード払いは、別の支払い。
+			const same = recorded
 				.filter(
 					(expense) =>
 						!used.has(expense.pageId) &&
-						expense.amount === amount &&
+						(isFromNotice(expense.note) ? billedAmount(expense) : expense.amount) === amount &&
 						expense.paymentMethod !== "カード" &&
-						!/[^\s:]+:\S/.test(expense.note) &&
+						(isFromNotice(expense.note) || !/[^\s:]+:\S/.test(expense.note)) &&
 						daysBetween(expense.date, date) <= MATCH_DAYS,
 				)
-				.sort((a, b) => daysBetween(a.date, date) - daysBetween(b.date, date))[0];
-			if (byHand) {
-				used.add(byHand.pageId);
-				await store.updateExpensePage(byHand.pageId, { note: [byHand.note, key].filter(Boolean).join("\n") });
+				.sort(
+					(a, b) =>
+						Number(b.note.includes(merchant)) - Number(a.note.includes(merchant)) ||
+						Number(b.name === PAYPAY_UNNAMED) - Number(a.name === PAYPAY_UNNAMED) ||
+						Number(isFromNotice(b.note)) - Number(isFromNotice(a.note)) ||
+						daysBetween(a.date, date) - daysBetween(b.date, date),
+				)[0];
+			const { name, category, note } = describe(merchant || "PayPay（店名なし）");
+			if (same) {
+				used.add(same.pageId);
+				await store.updateExpensePage(same.pageId, {
+					...(same.name === PAYPAY_UNNAMED ? { name, category } : {}),
+					note: [same.note, key].filter(Boolean).join("\n"),
+				});
 				result.matched += 1;
 				continue;
 			}
 
-			const { name, category, note } = describe(merchant || "PayPay（店名なし）");
 			const month = date.slice(0, 7);
 			if (!summaryIds.has(month)) {
 				summaryIds.set(month, await store.fetchSummaryIdByDate(new Date(`${date}T00:00:00Z`)));

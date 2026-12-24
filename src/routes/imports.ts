@@ -9,6 +9,7 @@ import { CashMemoError, importCashMemo } from "../services/cash-memo";
 import { expirePendingExpenses, importPaymentMail } from "../services/mail-import";
 import { PaymentMailFormatError, parsePaymentMail } from "../services/payment-mail";
 import { importPayPayCsv, PayPayCsvError } from "../services/paypay-csv";
+import { importPayPayNotice, parsePayPayNotice } from "../services/paypay-notification";
 import { createNotionServiceFromEnv } from "../services/summary-refresh";
 import { cardNotificationSchema } from "../validators/card-notification";
 import { paymentMailSchema } from "../validators/payment-mail";
@@ -18,7 +19,10 @@ export const importsRoute = new Hono<AppEnv>();
 
 importsRoute.use("*", apiKeyAuth);
 
-/** 楽天カードアプリの通知を1件受け取り、利用直後に金額と日付を登録する。店名はあとから届くメールで埋まる。 */
+/**
+ * 楽天カードか PayPay のアプリの通知を1件受け取り、利用直後に登録する。
+ * どちらのアプリかは文面で見分ける。カードの店名はあとから届くメールで埋まる。
+ */
 importsRoute.post("/notification", async (c) => {
 	const requestId = c.get("requestId");
 
@@ -27,7 +31,13 @@ importsRoute.post("/notification", async (c) => {
 	try {
 		const notification = parseCardNotification(input);
 		if (notification === null) {
-			return c.json({ success: true, status: "ignored" });
+			const notice = parsePayPayNotice(input);
+			if (notice === null) {
+				return c.json({ success: true, status: "ignored" });
+			}
+			const result = await importPayPayNotice(createNotionServiceFromEnv(c.env), notice, input);
+			log(result.status === "unreadable" ? "error" : "info", "paypay_notification_received", { requestId, ...result });
+			return c.json({ success: true, ...result });
 		}
 
 		const { id, charges } = notification;
