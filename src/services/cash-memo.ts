@@ -71,7 +71,7 @@ export function toCashMemo(input: { name: string; amount: number }, today: strin
 	};
 }
 
-/** 先頭にある日付の言葉を読み、残りの文字と分ける。未来の日付にはしない。 */
+/** 先頭にある日付の言葉を読み、残りの文字と分ける。先の日付にするのは「明日」「明後日」だけ。 */
 function extractDate(text: string, today: string): { date: string | null; rest: string } {
 	const words = text.trim();
 	const cut = (matched: string) => words.slice(matched.length).replace(/^\s*(の|に|は)?\s*/, "");
@@ -80,6 +80,12 @@ function extractDate(text: string, today: string): { date: string | null; rest: 
 	if (relative) {
 		const days = relative === "今日" ? 0 : relative === "昨日" || relative === "きのう" ? 1 : 2;
 		return { date: addDays(today, -days), rest: cut(relative) };
+	}
+
+	// 「明日葉」は食べ物の名前なので、日付と読まない。
+	const ahead = /^(明日(?!葉)|あした|明後日|あさって)/.exec(words)?.[1];
+	if (ahead) {
+		return { date: addDays(today, ahead === "明日" || ahead === "あした" ? 1 : 2), rest: cut(ahead) };
 	}
 
 	const ago = /^(\d{1,2})(日|週間)前/.exec(words);
