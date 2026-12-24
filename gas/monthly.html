@@ -38,8 +38,10 @@
 	<label for="investment">投資<small>月末の評価額</small></label>
 	<div class="amount"><input id="investment" inputmode="numeric" autocomplete="off" aria-describedby="investment-previous"><span>円</span></div>
 	<small class="previous" id="investment-previous"></small>
-	<label for="bonus">賞与<small>ある月だけ</small></label>
-	<div class="amount"><input id="bonus" inputmode="numeric" autocomplete="off"><span>円</span></div>
+	<div id="bonus-field" hidden>
+		<label for="bonus">賞与<small>手取り</small></label>
+		<div class="amount"><input id="bonus" inputmode="numeric" autocomplete="off"><span>円</span></div>
+	</div>
 	<button id="save" disabled>保存する</button>
 	<p id="message" role="status"></p>
 	<ul id="checks"></ul>
@@ -48,6 +50,8 @@
 	const FIELDS = ["salary", "savings", "investment", "bonus"];
 	const REQUIRED = ["salary", "savings", "investment"];
 	const LABELS = { salary: "給料", savings: "貯金", investment: "投資", bonus: "賞与" };
+	/** 賞与の出る月。ほかの月は賞与の欄を出さない。 */
+	const BONUS_MONTHS = [7, 12];
 	// 前の月とこの倍率以上違う金額は、桁の打ち間違いとみて確かめる。
 	const SUSPICIOUS_RATIO = 3;
 	const UNCATEGORIZED_URL = "https://www.notion.so/36aa4e54a1b58021a776e6a542910700?v=3d4a4e54a1b5805da755000c4a467df5";
@@ -80,6 +84,8 @@
 	function fill() {
 		const item = months.find(({ month }) => month === $("month").value);
 		for (const field of FIELDS) $(field).value = format(item[field]);
+		// ほかの月でも、登録済みの賞与があれば直せるように出す。
+		$("bonus-field").hidden = !BONUS_MONTHS.includes(Number(item.month.slice(5))) && typeof item.bonus !== "number";
 		for (const field of REQUIRED) {
 			const previous = item.previous?.[field];
 			$(`${field}-previous`).textContent = typeof previous === "number" ? `前の月 ${format(previous)}円` : "";
