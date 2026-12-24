@@ -114,6 +114,13 @@ describe("importOrderMail", () => {
 		expect(own.rows[0].name).toBe("お香");
 	});
 
+	it("品名の前の宣伝は除き、品名の中の数字は残す", async () => {
+		const { store, rows } = fakeStore([auto(5000)]);
+		const items = [{ name: "【ふるさと納税】\\総合1位獲得/累計100万個 ハンバーグ 200g", price: 5000 }];
+		await importOrderMail(store, "o", { site: "楽天市場", totals: [5000], items }, AT);
+		expect(rows[0].name).toBe("【ふるさと納税】ハンバーグ 200g（楽天市場）");
+	});
+
 	it("商品ごとに分けて請求されても、それぞれに品名を入れる", async () => {
 		const { store, rows } = fakeStore([auto(928), auto(2290)]);
 		await importOrderMail(store, "o", read("quoted"), AT);

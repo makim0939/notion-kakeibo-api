@@ -151,7 +151,9 @@ function findSite({ from, subject }: Pick<PaymentMail, "from" | "subject">): str
 function titleOf(items: OrderMail["items"], site: string): string {
 	const [first] = items;
 	const name = first.name
-		.replace(/[※（(]?[ ¥￥][\d,]+.*$|※.*$/, "")
+		.replace(/ ?[（(]? ?[¥￥][\d,]+.*$|※.*$/, "")
+		// 「\総合1位/ 品名」のような宣伝の文句
+		.replace(/\\\S*\s+/g, "")
 		.replace(/^(?:【(?!ふるさと納税)[^】]*】\s*)+(?=\S)/, "")
 		.trim();
 	const short = name.length > ITEM_NAME_LENGTH ? `${name.slice(0, ITEM_NAME_LENGTH)}…` : name;
