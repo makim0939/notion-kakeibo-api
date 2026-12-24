@@ -8,43 +8,45 @@ iPhoneショートカットから手間なくに支出を記録。Notionで家�
 楽天カード・楽天ペイ・Suicaチャージは、[決済メールから自動で登録](docs/決済メールの自動取り込み.md)する。操作は不要。
 給料・貯金・投資は、[月に1回の入力画面](docs/月次の入力画面.md)でまとめて入れる。
 現金は名前と金額だけを入れ、PayPay は取引履歴のファイルを共有する（[現金とPayPayの記録](docs/現金とPayPayの記録.md)）。
-1件ずつ画面から記録するときは、次の手順を使う。
+家賃・水道代は、Notion のテンプレートが毎月27日に登録する。
 
-支出の記録に必要な作業は2つだけ。
-- iPhoneでタッチ決済。または、決済完了画面で背面タップ。
-- 支出名を入力
-
-あとは、金額取得、Notion家計簿に登録、月次サマリ更新まで自動でやってくれます。
+登録のあとは、カテゴリの自動決定、二重登録の防止、月次サマリの更新まで自動で行う。
 
 ```mermaid
-graph TD;
+flowchart LR
 
-subgraph client[クライアント:iPhoneショートカット]
-  runShortcutTap[背面タップでショートカット起動] 
-  runShortcutNfc[タッチ決済でショートカット起動]
-  getAmountByCapture[スクショOCRで金額取得]
-  getAmountByTransaction[決済情報から金額取得]
-  enterInfo[手動：支出名入力] 
+subgraph iphone["iPhone ショートカット"]
+  notice["自動：楽天カード<br>アプリの通知"]
+  cash["手動：現金の<br>名前と金額を入力"]
+  paypay["手動：PayPayの<br>取引履歴を共有"]
 end
 
-subgraph server[サーバ:⭐️Notion Kakeibo API⭐️]
-  newExpense[支出登録\nバリデーション、カテゴリ自動決定]
-  updateSummary[月次サマリ更新]
+subgraph gas["Google Apps Script"]
+  mail["自動：Gmailの<br>決済メールを読む<br>（15分ごと）"]
+  monthly["手動：給料・<br>貯金・投資を入力<br>（月1回）"]
 end
 
-subgraph notion[クライアント:Notion]
-  ExpenseDB[支出DB]
-  KakeiboDB[家計簿DB]
+subgraph server["⭐️Notion Kakeibo API⭐️<br>（Cloudflare Workers）"]
+  newExpense["支出登録<br>重複チェック、<br>カテゴリ自動決定"]
+  updateSummary["月次サマリ更新<br>支出と収入を集計<br>（毎時）"]
+  saveMonthly["月次の入力を保存"]
 end
 
-runShortcutTap --> getAmountByCapture
-runShortcutNfc　--> getAmountByTransaction
-getAmountByCapture--> enterInfo
-getAmountByTransaction --> enterInfo
-enterInfo --> newExpense
+subgraph notion["Notion"]
+  ExpenseDB[("支出DB")]
+  KakeiboDB[("家計簿DB<br>（月次サマリ）")]
+  IncomeDB[("収入DB")]
+end
+
+notice --> newExpense
+cash --> newExpense
+paypay --> newExpense
+mail --> newExpense
+monthly --> saveMonthly
 newExpense --> ExpenseDB
-updateSummary -- 毎時トリガー --> KakeiboDB
-
+updateSummary --> KakeiboDB
+saveMonthly -- 貯金・投資 --> KakeiboDB
+saveMonthly -- 給料 --> IncomeDB
 ```
 
 ## エンドポイント
