@@ -11,6 +11,8 @@ const ITEM_LABEL = "品名";
 const ORDER_SUBJECT = /注文|購入|買い?上げ|明細|receipt|order/i;
 /** 発送の知らせや宣伝。同じ注文の受付メールが別に届くので読まない。 */
 const OTHER_SUBJECT = /発送(?:し|いた|完了|の?お知らせ)|出荷|配達|キャンセル|クーポン|ポイント|キャンペーン|セール/;
+/** 品名の下に並ぶ、選択肢（「…に同意:はい」）・注意書き・金額の行。 */
+const NOT_ITEM_NAME = /^\d{1,2}\.|^[※・]|^[^:]{1,12}:|:[^:】)]{1,15}$|^[\d,]+円/;
 
 const PRICE = "(?:[¥￥] ?([\\d,]+)|([\\d,]+) ?[（(]?円)";
 const TOTAL_LABEL =
@@ -121,7 +123,7 @@ function findItems(lines: string[]): OrderMail["items"] {
 		(line, index) => {
 			if (!/^[\d,]+円 ?x ?\d+個/.test(line)) return null;
 			const before = lines.slice(Math.max(0, index - 25), index).reverse();
-			const name = before.find((text) => text.length > 3 && !/^\d{1,2}\.|^[※・]|^[^:]{1,12}:|^[\d,]+円/.test(text));
+			const name = before.find((text) => text.length > 3 && !NOT_ITEM_NAME.test(text));
 			return name ? { name: name.replace(/ ?\([\w-]{3,}\)$/, ""), price: priceIn(line) } : null;
 		},
 	];

@@ -12,7 +12,7 @@ const PAYMENT_QUERY =
 /** ネットの買い物の注文メール。品名と店の名前を取る。宣伝が混ざっても API が読み飛ばす。 */
 const ORDER_QUERY =
 	"({subject:注文 subject:購入 subject:買い上げ subject:明細 subject:receipt subject:order} " +
-	"-category:promotions -from:emagazine.rakuten.co.jp -from:rakuten-card.co.jp -from:rakuten-sec.co.jp)";
+	"-subject:給与 -category:promotions -from:emagazine.rakuten.co.jp -from:rakuten-card.co.jp -from:rakuten-sec.co.jp)";
 
 const QUERY = `{${PAYMENT_QUERY} ${ORDER_QUERY}}`;
 
