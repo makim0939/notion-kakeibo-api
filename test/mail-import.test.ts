@@ -1,17 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { parseCardNotification } from "../src/services/card-notification";
 import type { MailImportStore } from "../src/services/mail-import";
-import {
-	EXPIRED_NAME,
-	expirePendingExpenses,
-	HOLD_NAME,
-	importPaymentMail,
-	importTap,
-	PENDING_NAME,
-} from "../src/services/mail-import";
-import { resolveMerchant, UNNAMED_PAY_STORE } from "../src/services/merchant";
+import { expirePendingExpenses, importPaymentMail, nameAwaitingExpense } from "../src/services/mail-import";
+import { EXPIRED_NAME, HOLD_NAME, PENDING_NAME, resolveMerchant, UNNAMED_PAY_STORE } from "../src/services/merchant";
 import { PaymentMailFormatError, parsePaymentMail } from "../src/services/payment-mail";
-import { tapSchema } from "../src/validators/tap";
 import { fakeStore } from "./fake-store";
 
 const CARD = "楽天カード株式会社 <info@mail.rakuten-card.co.jp>";
@@ -279,51 +271,6 @@ describe("importPaymentMail", () => {
 	});
 });
 
-describe("importTap", () => {
-	// 日本時間の 2026-12-06 23:59:30。
-	const paidAt = new Date("2026-12-06T14:59:30Z");
-	const later = (seconds: number) => new Date(paidAt.getTime() + seconds * 1000);
-
-	it("直後に店名とカテゴリつきで登録し、あとから届くメールでは増えない", async () => {
-		const { store, rows } = fakeStore();
-		expect(await importTap(store, { amount: 338, merchant: "セブン-イレブン" }, paidAt)).toBe("created");
-		expect(rows[0]).toMatchObject({ name: "セブンイレブン", category: "日用・食費", date: "2026-12-06" });
-
-		await importPaymentMail(store, "a", { kind: "flash", charges: [charge("2026-12-06", 338)] });
-		await importPaymentMail(store, "b", { kind: "confirmed", charges: [charge("2026-12-11", 338, "ｾﾌﾞﾝ-ｲﾚﾌﾞﾝ")] });
-		expect(rows).toHaveLength(1);
-		expect(rows[0].name).toBe("セブンイレブン");
-	});
-
-	it("店名が渡らなければ店名待ちにし、確定版で埋める", async () => {
-		const { store, rows } = fakeStore();
-		await importTap(store, { amount: 338, merchant: null }, paidAt);
-		expect(rows[0].name).toBe(PENDING_NAME);
-		await importPaymentMail(store, "b", { kind: "confirmed", charges: [charge("2026-12-11", 338, "ﾛ-ｿﾝ")] });
-		expect(rows).toHaveLength(1);
-		expect(rows[0]).toMatchObject({ name: "ローソン", category: "日用・食費" });
-	});
-
-	it("日付をまたいだ送り直しは増やさず、時間をあけた同額の支払いは別に登録する", async () => {
-		const { store, rows } = fakeStore();
-		const tap = { amount: 150, merchant: "ローソン" };
-		await importTap(store, tap, paidAt);
-		expect(await importTap(store, tap, later(60))).toBe("skipped");
-		expect(await importTap(store, tap, later(600))).toBe("created");
-		expect(rows).toHaveLength(2);
-
-		const both = [charge("2026-12-06", 150), charge("2026-12-07", 150)];
-		await importPaymentMail(store, "a", { kind: "flash", charges: both });
-		expect(rows).toHaveLength(2);
-	});
-
-	it("ショートカットが渡す金額の書き方を読み、外貨は受け付けない", () => {
-		expect(tapSchema.parse({ amount: "JP¥1,200", merchant: " " })).toEqual({ amount: 1200, merchant: null });
-		expect(tapSchema.parse({ amount: "￥338" })).toEqual({ amount: 338, merchant: null });
-		expect(tapSchema.safeParse({ amount: "$12" }).success).toBe(false);
-	});
-});
-
 describe("楽天カードアプリの通知", () => {
 	const used = (amount: string, at: string) => ({
 		title: "カードのご利用がありました",
@@ -370,6 +317,50 @@ describe("楽天カードアプリの通知", () => {
 		const { store, rows } = fakeStore([{ amount: 1000, date: "2026-12-05" }]);
 		await receive(store, "1,000", "2026/12/06 08:10");
 		expect(rows).toHaveLength(2);
+	});
+
+	it("通知のあとに手入力しても、店名待ちの支出に名前が入るだけで増えない", async () => {
+		const { store, rows } = fakeStore();
+		await receive(store, "928", "2026/12/06 13:11");
+		await receive(store, "1,980", "2026/12/06 14:00");
+		const input = { category: "生活費", date: "2026-12-06" };
+		expect(await nameAwaitingExpense(store, { ...input, name: "ワックス", amount: 1980 })).toBe("new1");
+		expect(await nameAwaitingExpense(store, { ...input, name: "昼ごはん", amount: 928 })).toBe("new0");
+		expect(await nameAwaitingExpense(store, { ...input, name: "別の昼ごはん", amount: 928 })).toBeNull();
+		expect(await nameAwaitingExpense(store, { ...input, name: "前日", amount: 500 })).toBeNull();
+
+		await importPaymentMail(store, "a", {
+			kind: "flash",
+			charges: [charge("2026-12-06", 928), charge("2026-12-06", 1980)],
+		});
+		await importPaymentMail(store, "b", {
+			kind: "confirmed",
+			charges: [charge("2026-12-06", 928, "ﾛ-ｿﾝ"), charge("2026-12-06", 1980, "ｽｷﾞﾔﾂｷﾖｸ")],
+		});
+		expect(rows.map(({ name, amount }) => [name, amount])).toEqual([
+			["昼ごはん", 928],
+			["ワックス", 1980],
+		]);
+	});
+
+	it("割り勘などで金額を直した支出や、0円にした支出も、確定版で増えない", async () => {
+		const { store, rows } = fakeStore();
+		await receive(store, "5,000", "2026/12/06 19:00");
+		await receive(store, "3,520", "2026/12/06 20:00");
+		Object.assign(rows[0], { name: "飲み会", amount: 2500 });
+		Object.assign(rows[1], { amount: 0 });
+		await importPaymentMail(store, "a", {
+			kind: "flash",
+			charges: [charge("2026-12-06", 5000), charge("2026-12-06", 3520)],
+		});
+		await importPaymentMail(store, "b", {
+			kind: "confirmed",
+			charges: [charge("2026-12-06", 5000, "店A"), charge("2026-12-06", 3520, "店B")],
+		});
+		expect(rows.map(({ name, amount }) => [name, amount])).toEqual([
+			["飲み会", 2500],
+			["店B", 0],
+		]);
 	});
 
 	describe("1,980円の仮押さえ", () => {

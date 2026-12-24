@@ -1,6 +1,6 @@
 import type { Client } from "@notionhq/client";
 import { describe, expect, it } from "vitest";
-import { createExpensePage, queryRecordedExpenses, updateExpensePage } from "../src/services/notion";
+import { createExpensePage, queryRecordedExpenses, updateExpensePage } from "../src/services/notion/expenses";
 
 const notes = ["ひとこと", "PayPay:02432953696617717800 店", "速報:1a2929f93a9c2d88#仮1"];
 

@@ -1,5 +1,6 @@
 import { addDays, daysBetween, isValidDate } from "../lib/date";
 import { createDescriber, type MailImportStore } from "./mail-import";
+import { PAYPAY_RECEIVED, PAYPAY_SENT } from "./merchant";
 
 const COLUMNS = {
 	date: "取引日",
@@ -18,8 +19,8 @@ const COLUMNS = {
  */
 const RECORDED_TYPES: Record<string, { column: "paid" | "received"; sign: 1 | -1; prefix: string }> = {
 	支払い: { column: "paid", sign: 1, prefix: "" },
-	送った金額: { column: "paid", sign: 1, prefix: "PayPay送金 " },
-	受け取った金額: { column: "received", sign: -1, prefix: "PayPay受け取り " },
+	送った金額: { column: "paid", sign: 1, prefix: `${PAYPAY_SENT} ` },
+	受け取った金額: { column: "received", sign: -1, prefix: `${PAYPAY_RECEIVED} ` },
 };
 
 /** PayPay に登録したクレジットカードでの支払い。カードのメールからも届くので登録しない。 */
@@ -170,12 +171,13 @@ export async function importPayPayCsv(store: MailImportStore, csv: string): Prom
 				continue;
 			}
 
-			// 手入力の支出だけを相手にする。照合キーのある支出は、別の支払いだとわかっている。
+			// 手入力の支出だけを相手にする。照合キーのある支出とカード払いは、別の支払いだとわかっている。
 			const byHand = recorded
 				.filter(
 					(expense) =>
 						!used.has(expense.pageId) &&
 						expense.amount === amount &&
+						expense.paymentMethod !== "カード" &&
 						!/[^\s:]+:\S/.test(expense.note) &&
 						daysBetween(expense.date, date) <= MATCH_DAYS,
 				)

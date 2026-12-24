@@ -1,13 +1,19 @@
-import { addDays, daysBetween, todayInJst } from "../lib/date";
+import { addDays, daysBetween } from "../lib/date";
 import { normalizeText } from "../lib/text";
 import type { CategoryHistoryRecord, ExpensePatch, ExpenseRequest, RecordedExpense } from "../types/expense";
 import { AWAITING_MERCHANT, EXPENSE_NAME_MAX_LENGTH, UNCATEGORIZED } from "../types/expense";
 import { buildCategoryIndex, decideCategory } from "./category";
-import { CHARGING_SPOT, merchantKey, resolveMerchant, UNNAMED_PAY_STORE } from "./merchant";
+import {
+	CHARGING_SPOT,
+	EXPIRED_NAME,
+	HOLD_NAME,
+	merchantKey,
+	PENDING_NAME,
+	PLACEHOLDER_NAMES,
+	resolveMerchant,
+	UNNAMED_PAY_STORE,
+} from "./merchant";
 import type { MailCharge, PaymentMailKind } from "./payment-mail";
-
-/** 店名がまだわからない支出の仮の名前。確定版が届くと店名に置き換わる。 */
-export const PENDING_NAME = "楽天カード（店名待ち）";
 
 /** 明細の出どころ。notification は楽天カードアプリの利用通知。 */
 type ChargeSource = PaymentMailKind | "notification";
@@ -21,12 +27,6 @@ const KIND_LABEL: Record<ChargeSource, string> = {
 	order: "注文",
 	notification: "通知",
 };
-
-/** タッチ決済の直後に登録した支出の、照合キーの見出し。後ろに受信時刻（UNIX 秒）が続く。 */
-const TAP_LABEL = "タッチ";
-
-/** 同じ金額のタッチ決済がこの秒数のうちに続いたら、同じ支払いの送り直しとみなす。 */
-const TAP_REPEAT_SECONDS = 90;
 
 /** 同じ支払いとみなす日付のずれ。 */
 const MATCH_DAYS = 1;
@@ -48,11 +48,9 @@ const MATCH_DAYS_TO_CONFIRMED = 7;
  */
 const HOLD_AMOUNT = 1980;
 const HOLD_ESTIMATE = 275;
-export const HOLD_NAME = "チャージスポット（見込み）";
 
 /** 速報版だけが届いたまま、確定版がこの日数より先の利用分まで進んだら、請求されなかったとみなす。 */
 const PENDING_EXPIRES_DAYS = 45;
-export const EXPIRED_NAME = "楽天カード（請求なし）";
 
 export const CATEGORY_HISTORY_LIMIT = 300;
 
@@ -79,7 +77,7 @@ export type MailImportResult = {
 /**
  * メールまたは通知1件ぶんの明細を家計簿に反映する。
  *
- * 1回の支払いは、手入力・タッチ決済・利用通知・Suica・速報版・確定版として何度も現れる。
+ * 1回の支払いは、手入力・利用通知・Suica・速報版・確定版として何度も現れる。
  * 金額と日付が合う登録済みの支出があればそれに結びつけ、なければ新しく登録する。
  * どのメールの何件目かを照合キーに残すので、途中で失敗しても同じメールを送り直せばよい。
  */
@@ -142,7 +140,7 @@ export async function importPaymentMail(
 				...(isPendingCategory
 					? { category: isPendingName ? category : describe(charge.merchant, expense.name).category }
 					: {}),
-				note: [expense.note, `${key}${note}`].filter(Boolean).join("\n"),
+				note: [expense.note, keyLine(key, charge, note)].filter(Boolean).join("\n"),
 			});
 			result.matched += 1;
 			continue;
@@ -165,7 +163,7 @@ export async function importPaymentMail(
 				amount: held ? HOLD_ESTIMATE : charge.amount,
 				date: charge.date,
 				paymentMethod: "カード",
-				note: `${key}${note}`,
+				note: keyLine(key, charge, note),
 			},
 			summaryIds.get(month) ?? null,
 		);
@@ -176,38 +174,22 @@ export async function importPaymentMail(
 }
 
 /**
- * タッチ決済を1件、支払った直後に登録する。
- * あとから届く速報版・確定版は、金額と日付でこの支出に結びつくので二重にならない。
+ * 手入力のカード払いを、先に自動で登録された「店名待ち」の支出に書き込む。
+ * 通知は支払いの直後に届くので、あとから手入力すると同じ支払いが2件になってしまう。
+ * 書き込む先がなければ null。
  */
-export async function importTap(
-	store: MailImportStore,
-	tap: { amount: number; merchant: string | null },
-	now: Date = new Date(),
-): Promise<"created" | "skipped"> {
-	const date = todayInJst(now);
-	const seconds = Math.floor(now.getTime() / 1000);
-
-	// 日付が変わる前後の送り直しも拾えるよう、前日から見る。
-	const recorded = await store.queryRecordedExpenses(addDays(date, -1), addDays(date, 1));
-	const repeated = recorded.some((expense) => {
-		const recordedAt = new RegExp(`${TAP_LABEL}:(\\d+)`).exec(expense.note)?.[1];
-		return (
-			recordedAt !== undefined &&
-			expense.amount === tap.amount &&
-			Math.abs(seconds - Number(recordedAt)) <= TAP_REPEAT_SECONDS
-		);
-	});
-	if (repeated) {
-		return "skipped";
-	}
-
-	const describe = await createDescriber(store);
-	const { name, category, note } = describe(tap.merchant);
-	await store.createExpensePage(
-		{ name, category, amount: tap.amount, date, paymentMethod: "カード", note: `${TAP_LABEL}:${seconds}${note}` },
-		await store.fetchSummaryIdByDate(new Date(`${date}T00:00:00Z`)),
+export async function nameAwaitingExpense(
+	store: Pick<MailImportStore, "queryRecordedExpenses" | "updateExpensePage">,
+	{ name, category, amount, date }: { name: string; category: string; amount: number; date: string },
+): Promise<string | null> {
+	const awaiting = (await store.queryRecordedExpenses(date, addDays(date, 1))).find(
+		(expense) => PLACEHOLDER_NAMES.includes(expense.name) && billedAmount(expense) === amount,
 	);
-	return "created";
+	if (!awaiting) {
+		return null;
+	}
+	await store.updateExpensePage(awaiting.pageId, { name, category, amount });
+	return awaiting.pageId;
 }
 
 /**
@@ -215,12 +197,7 @@ export async function importTap(
  * ownName は本人が付けた名前。あれば、店名より先にカテゴリの手がかりにする。
  */
 export async function createDescriber(store: Pick<MailImportStore, "fetchExpenseCategoryRecords">) {
-	const categoryIndex = buildCategoryIndex(
-		// 仮の名前のまま分類されたものは、店の手がかりにならない。
-		(await store.fetchExpenseCategoryRecords(CATEGORY_HISTORY_LIMIT)).filter(
-			(record) => record.名前 !== PENDING_NAME && record.名前 !== EXPIRED_NAME,
-		),
-	);
+	const categoryIndex = buildCategoryIndex(await store.fetchExpenseCategoryRecords(CATEGORY_HISTORY_LIMIT));
 
 	return (merchant: string | null, ownName?: string) => {
 		if (merchant === null) {
@@ -259,10 +236,27 @@ export async function expirePendingExpenses(store: MailImportStore, confirmedUnt
 			name: EXPIRED_NAME,
 			amount: 0,
 			...(expense.category === AWAITING_MERCHANT ? { category: UNCATEGORIZED } : {}),
-			note: `${expense.note}\n速報時の金額 ${expense.name === HOLD_NAME ? HOLD_AMOUNT : expense.amount}円`,
+			note: `${expense.note}\n速報時の金額 ${billedAmount(expense)}円`,
 		});
 	}
 	return stale.length;
+}
+
+/**
+ * 照合キーの1行を作る。確定版が届くまでは請求額も残す。
+ * 割り勘などで本人が金額を直しても、あとから届くメールを同じ支払いに結びつけられるようにするため。
+ */
+function keyLine(key: string, charge: MailCharge, note: string): string {
+	return key.startsWith(`${KIND_LABEL.confirmed}:`) ? `${key}${note}` : `${key}${note} ${charge.amount}円`;
+}
+
+/** カードに請求された金額。照合キーに残っていればそれを、なければ支出の金額を使う。 */
+function billedAmount(expense: RecordedExpense): number {
+	const billed = /^(?:速報|通知|Suica|楽天ペイ):.* (-?\d+)円$/m.exec(expense.note)?.[1];
+	if (billed !== undefined) {
+		return Number(billed);
+	}
+	return expense.name === HOLD_NAME ? HOLD_AMOUNT : expense.amount;
 }
 
 /**
@@ -281,8 +275,7 @@ function matchCharges(
 		const isSpotPair = (expense: RecordedExpense) =>
 			(isSpot && expense.name === HOLD_NAME) ||
 			(charge.merchant === null && charge.amount === HOLD_AMOUNT && expense.name === CHARGING_SPOT);
-		const isSamePayment = (expense: RecordedExpense) =>
-			isSpotPair(expense) || charge.amount === (expense.name === HOLD_NAME ? HOLD_AMOUNT : expense.amount);
+		const isSamePayment = (expense: RecordedExpense) => isSpotPair(expense) || charge.amount === billedAmount(expense);
 		const allowedFor = (expense: RecordedExpense) => {
 			// 通知は利用した日時が載っていて直後に届くので、同じ日の支出だけを見る。
 			if (label === KIND_LABEL.notification) {
@@ -291,7 +284,7 @@ function matchCharges(
 			if (charge.amount % ROUND_AMOUNT_UNIT === 0 || isSpotPair(expense)) {
 				return MATCH_DAYS;
 			}
-			const usedOnRecordedDate = [KIND_LABEL.flash, KIND_LABEL.notification, KIND_LABEL.pay, TAP_LABEL].some((known) =>
+			const usedOnRecordedDate = [KIND_LABEL.flash, KIND_LABEL.notification, KIND_LABEL.pay].some((known) =>
 				expense.note.includes(`${known}:`),
 			);
 			return label === KIND_LABEL.confirmed && usedOnRecordedDate ? MATCH_DAYS_TO_CONFIRMED : MATCH_DAYS_ODD_AMOUNT;

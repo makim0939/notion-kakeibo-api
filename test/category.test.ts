@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildCategoryIndex, decideCategory } from "../src/services/category";
-import { createDescriber, importPaymentMail, PENDING_NAME } from "../src/services/mail-import";
+import { createDescriber, importPaymentMail } from "../src/services/mail-import";
+import { PENDING_NAME, UNNAMED_PAY_STORE } from "../src/services/merchant";
 import type { CategoryHistoryRecord } from "../src/types/expense";
 import { fakeStore } from "./fake-store";
 
@@ -17,11 +18,47 @@ describe("カテゴリの学習", () => {
 		expect(decideCategory("パン", index)).toBe("日用・食費");
 	});
 
+	it("短い言葉は、別の言葉の一部には当てない", () => {
+		const index = buildCategoryIndex();
+		expect(["ガスト", "服部さん", "水道橋"].map((name) => decideCategory(name, index))).toEqual([
+			"日用・食費",
+			"未分類",
+			"未分類",
+		]);
+		expect(["ガス", "8月 電気", "水道代", "洋服"].map((name) => decideCategory(name, index))).toEqual([
+			"居住費",
+			"居住費",
+			"居住費",
+			"生活費",
+		]);
+	});
+
+	it("旅行中の買い物は旅行費にし、その言葉をふだんの買い物には広げない", () => {
+		const index = buildCategoryIndex(
+			history(["京都旅行 売店", "旅行費"], ["朝 売店", "日用・食費"], ["夜 売店", "日用・食費"]),
+		);
+		expect(decideCategory("大阪旅行 売店", index)).toBe("旅行費");
+		expect(decideCategory("昼 売店", index)).toBe("日用・食費");
+	});
+
+	it("1人への送金や、買うものが毎回違う店の分類を、ほかの支出に広げない", async () => {
+		const records = history(
+			["PayPay送金 友人A", "遊び費"],
+			["Amazon", "生活費", "確定:a#1 AMAZON.CO.JP"],
+			[UNNAMED_PAY_STORE, "旅行費"],
+		);
+		const describe = await describerFor(records);
+		expect(describe("PayPay送金 友人A").category).toBe("遊び費");
+		expect(describe("PayPay送金 友人B").category).toBe("未分類");
+		expect(describe("AMAZON.CO.JP").category).toBe("未分類");
+		expect(describe("楽天ＳＰ 楽天ペイ加盟店").category).toBe("未分類");
+	});
+
 	it("名前も直された支出から、明細の店名でカテゴリを覚える", async () => {
 		const describe = await describerFor(
-			history(["ボルダリング", "遊び費", "速報:a#1\n確定:b#5 楽天ＳＰ ぴなくる２大府店"]),
+			history(["ボルダリング", "遊び費", "速報:a#1\n確定:b#5 楽天ＳＰ 架空ジム２号店"]),
 		);
-		expect(describe("楽天ＳＰ ぴなくる２大府店")).toMatchObject({ name: "ぴなくる2大府店", category: "遊び費" });
+		expect(describe("楽天ＳＰ 架空ジム２号店")).toMatchObject({ name: "架空ジム2号店", category: "遊び費" });
 	});
 
 	it("カテゴリが割れている店と、買うものが毎回違う店は、店名から決めない", async () => {

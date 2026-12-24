@@ -1,4 +1,4 @@
-import { addDays, isValidDate, todayInJst } from "../lib/date";
+import { addDays, daysBetween, isValidDate, todayInJst } from "../lib/date";
 import { EXPENSE_AMOUNT_MAX, EXPENSE_NAME_MAX_LENGTH } from "../types/expense";
 import { createDescriber, type MailImportStore } from "./mail-import";
 
@@ -71,7 +71,7 @@ export function toCashMemo(input: { name: string; amount: number }, today: strin
 	};
 }
 
-/** 先頭にある日付の言葉を読み、残りの文字と分ける。先の日付にするのは「明日」「明後日」だけ。 */
+/** 先頭にある日付の言葉を読み、残りの文字と分ける。読めない先の日付は、今日の支出にせずエラーにする。 */
 function extractDate(text: string, today: string): { date: string | null; rest: string } {
 	const words = text.trim();
 	const cut = (matched: string) => words.slice(matched.length).replace(/^\s*(の|に|は)?\s*/, "");
@@ -86,6 +86,10 @@ function extractDate(text: string, today: string): { date: string | null; rest: 
 	const ahead = /^(明日(?!葉)|あした|明後日|あさって)/.exec(words)?.[1];
 	if (ahead) {
 		return { date: addDays(today, ahead === "明日" || ahead === "あした" ? 1 : 2), rest: cut(ahead) };
+	}
+
+	if (/^(来週|再来週|来月)/.test(words)) {
+		throw new CashMemoError("先の日付は「12/31 そば」のように書いてください。");
 	}
 
 	const ago = /^(\d{1,2})(日|週間)前/.exec(words);
@@ -111,7 +115,11 @@ function extractDate(text: string, today: string): { date: string | null; rest: 
 	if (monthDay) {
 		const suffix = `${monthDay[1].padStart(2, "0")}-${monthDay[2].padStart(2, "0")}`;
 		const year = Number(today.slice(0, 4));
-		const date = [`${year}-${suffix}`, `${year - 1}-${suffix}`].find((value) => isValidDate(value) && value <= today);
+		// 今日にいちばん近い年とみなす。「12/31」を12月に書けば今年、1月に書けば去年になる。
+		const [date] = [year - 1, year, year + 1]
+			.map((value) => `${value}-${suffix}`)
+			.filter(isValidDate)
+			.sort((a, b) => daysBetween(a, today) - daysBetween(b, today));
 		if (!date) {
 			throw new CashMemoError(`「${monthDay[0]}」は存在しない日付です。`);
 		}

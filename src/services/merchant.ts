@@ -7,6 +7,22 @@ export const CHARGING_SPOT = "チャージスポット";
 /** 楽天ペイの一部の店は、明細に店名が載らない。店名は楽天ペイアプリの履歴でわかる。 */
 export const UNNAMED_PAY_STORE = "楽天ペイ（店名はアプリの履歴に）";
 
+/** 店名がまだわからない支出の仮の名前。確定版が届くと店名に置き換わる。 */
+export const PENDING_NAME = "楽天カード（店名待ち）";
+
+/** チャージスポットの仮押さえとみて、料金を見込みで入れた支出の名前。 */
+export const HOLD_NAME = `${CHARGING_SPOT}（見込み）`;
+
+/** 確定版が届かないまま、請求されなかったとみなした支出の名前。 */
+export const EXPIRED_NAME = "楽天カード（請求なし）";
+
+/** 本人がまだ名前を付けておらず、店名もわからない支出の名前。 */
+export const PLACEHOLDER_NAMES = [PENDING_NAME, HOLD_NAME, UNNAMED_PAY_STORE];
+
+/** PayPay の送金と受け取りの支出名で、相手の名前の前に付ける見出し。 */
+export const PAYPAY_SENT = "PayPay送金";
+export const PAYPAY_RECEIVED = "PayPay受け取り";
+
 type MerchantRule = {
 	/** 利用先にこのどれかが含まれていれば当たり。表記ゆれは foldKana で吸収する。 */
 	keywords: string[];
@@ -32,7 +48,7 @@ const MERCHANT_RULES: MerchantRule[] = [
 	{ keywords: ["投信積立"], name: "投資信託", category: "投資" },
 	{ keywords: ["東邦ガス", "東京ガス", "大阪ガス"], name: "ガス代", category: "居住費" },
 	{ keywords: ["電力"], name: "電気代", category: "居住費" },
-	{ keywords: ["水道"], name: "水道代", category: "居住費" },
+	{ keywords: ["水道局", "水道料", "上下水道"], name: "水道代", category: "居住費" },
 	{ keywords: ["ポヴォ", "povo"], name: "povo 通信", category: "居住費" },
 	{ keywords: ["セブンーイレ", "セブンイレ"], name: "セブンイレブン", category: "日用・食費" },
 	{ keywords: ["ローソン"], name: "ローソン", category: "日用・食費" },
@@ -52,19 +68,38 @@ const MERCHANT_RULES: MerchantRule[] = [
 	{ keywords: ["anthropic", "claude"], name: "Claude", category: "仕事勉強費" },
 	{ keywords: ["ゾゾタウン", "zozo"], name: "ZOZOTOWN", category: "生活費" },
 	{ keywords: ["チケットピア", "チケットぴあ"], name: "チケットぴあ", category: "遊び費" },
-	{ keywords: ["アマゾンプライム", "amazon prime"], name: "Amazonプライム" },
+	{ keywords: ["アマゾンプライム", "amazon prime"], name: "Amazonプライム", category: "遊び費" },
 	{ keywords: ["amazon", "アマゾン"], name: "Amazon" },
 	{ keywords: ["apple com bill", "apple.com/bill"], name: "Apple" },
 	{ keywords: ["イオングループ"], name: "イオン" },
+	{ keywords: ["ららぽーと"], name: "ららぽーと" },
+	{ keywords: ["ヤマダウェブ", "ヤマダデンキ"], name: "ヤマダデンキ" },
 	{ keywords: ["楽天ペイ加盟店"], name: UNNAMED_PAY_STORE },
 ];
 
-/** 買うものが毎回違うので、前回のカテゴリを次に使えない店。 */
-const MIXED_MERCHANTS = ["Amazon", "Apple", "イオン", UNNAMED_PAY_STORE];
+/** 店名に含まれる言葉から決めるカテゴリ。支出名は明細の店名のまま使う。 */
+const STORE_TYPES: { category: ExpenseCategory; keywords: string[] }[] = [
+	{
+		category: "日用・食費",
+		keywords: [
+			...["ドラッグ", "drug", "薬局", "ウエルシア", "ツルハ", "マツモトキヨシ", "ダイソー", "カインズ"],
+			...["食堂", "洋食", "ラーメン", "弁当", "ベーカリー", "ミスタードーナツ", "オフィスグリコ"],
+			...["ガスト", "サイゼリヤ", "すき家", "吉野家"],
+		],
+	},
+	{
+		category: "遊び費",
+		keywords: ["パーキング", "カラオケ", "ラウンドワン", "シネマ", "カフェ", "コーヒー", "coffee", "ゴンチャ", "dmm"],
+	},
+	{ category: "旅行費", keywords: ["ホテル", "旅館", "航空"] },
+];
 
-/** 前回のカテゴリを、同じ名前・同じ店の支出にそのまま使ってよいか。 */
-export function isMixedMerchant(name: string): boolean {
-	return MIXED_MERCHANTS.includes(name);
+/** 買うものが毎回違うので、前回のカテゴリを次に使えない店。 */
+const MIXED_MERCHANTS = ["Amazon", "Apple", "イオン", "ららぽーと", "ヤマダデンキ"];
+
+/** 前回のカテゴリを、同じ名前・同じ店の支出に使えない名前か。仮の名前も、店の手がかりにならない。 */
+export function isUnlearnableName(name: string): boolean {
+	return name === EXPIRED_NAME || PLACEHOLDER_NAMES.includes(name) || MIXED_MERCHANTS.includes(name);
 }
 
 export function resolveMerchant(raw: string): Merchant {
@@ -72,7 +107,11 @@ export function resolveMerchant(raw: string): Merchant {
 	const folded = foldKana(cleaned);
 	const rule = MERCHANT_RULES.find(({ keywords }) => keywords.some((keyword) => folded.includes(foldKana(keyword))));
 
-	return rule ? { name: rule.name, category: rule.category } : { name: cleaned };
+	if (rule) {
+		return { name: rule.name, category: rule.category };
+	}
+	const type = STORE_TYPES.find(({ keywords }) => keywords.some((keyword) => folded.includes(foldKana(keyword))));
+	return { name: cleaned, category: type?.category };
 }
 
 /** 明細の利用先を、同じ店どうしで一致する文字列にする。 */

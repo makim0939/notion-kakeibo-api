@@ -27,7 +27,7 @@ describe("parseCashMemo", () => {
 		["土曜日の昼ごはん800円", [["2026-12-19", "昼ごはん", 800]]],
 		["水曜 パン300円", [[TODAY, "パン", 300]]],
 		["12月20日 床屋5000円", [["2026-12-20", "床屋", 5000]]],
-		["12/30 お土産700円", [["2025-12-30", "お土産", 700]]],
+		["12/30 お土産700円", [["2026-12-30", "お土産", 700]]],
 	])("%s", (text, expected) => {
 		expect(parseCashMemo(text, TODAY).map(({ date, name, amount }) => [date, name, amount])).toEqual(expected);
 	});
@@ -53,6 +53,9 @@ describe("toCashMemo", () => {
 		["明日 たこやき", "2026-12-24", "たこやき"],
 		["明後日の昼ごはん", "2026-12-25", "昼ごはん"],
 		["明日葉の天ぷら", TODAY, "明日葉の天ぷら"],
+		["12/31 そば", "2026-12-31", "そば"],
+		["1/3 初詣", "2027-01-03", "初詣"],
+		["10/5 床屋", "2026-10-05", "床屋"],
 		["土曜の昼ごはん", "2026-12-19", "昼ごはん"],
 		["日曜日昼ごはん", "2026-12-20", "昼ごはん"],
 		["日曜大工 木材", TODAY, "日曜大工 木材"],
@@ -65,6 +68,10 @@ describe("toCashMemo", () => {
 	])("名前「%s」", (name, date, expected) => {
 		const input = cashMemoSchema.parse({ name, amount: "1000" });
 		expect("name" in input && toCashMemo(input, TODAY)).toEqual({ date, name: expected, amount: 1000 });
+	});
+
+	it("読めない先の日付は、今日の支出にしない", () => {
+		expect(() => toCashMemo({ name: "来週 床屋", amount: 5000 }, TODAY)).toThrow("先の日付");
 	});
 
 	it("金額がない・0円は受け付けない", () => {
@@ -80,7 +87,7 @@ describe("importCashMemo", () => {
 		const first = await importCashMemo(store, { text: "床屋5000円、ラーメン1000円" }, NOW);
 		expect(first).toMatchObject({
 			created: 2,
-			message: "12/23 床屋 5,000円（生活費）\n12/23 ラーメン 1,000円（未分類）",
+			message: "12/23 床屋 5,000円（生活費）\n12/23 ラーメン 1,000円（日用・食費）",
 		});
 		expect(rows[0]).toMatchObject({ date: TODAY, amount: 5000, paymentMethod: "現金", category: "生活費" });
 		expect(await importCashMemo(store, { text: "床屋5000円、ラーメン1000円" }, NOW)).toMatchObject({
@@ -129,7 +136,7 @@ describe("PayPay の取引履歴", () => {
 	it("手入力の支出には結びつけ、同じ CSV を送り直しても増えない", async () => {
 		const { store, rows } = fakeStore([
 			{ name: "昼ごはん", amount: 700, date: "2026-12-19", paymentMethod: "現金" },
-			{ name: "別のカード払い", amount: 300, date: "2026-12-20", note: "確定:x#1 店" },
+			{ name: "まだメールの届いていないカード払い", amount: 300, date: "2026-12-20" },
 		]);
 		const csv = [
 			HEADER,
@@ -150,7 +157,8 @@ describe("PayPay の取引履歴", () => {
 			kind: "confirmed",
 			charges: [{ date: "2026-12-20", merchant: "本屋", amount: 300 }],
 		});
-		expect(rows).toHaveLength(4);
+		expect(rows).toHaveLength(3);
+		expect(rows[1].note).toContain("本屋");
 	});
 
 	it("件数が多いときは、送り直すと続きから登録する", async () => {

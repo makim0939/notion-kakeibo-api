@@ -1,16 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { MonthlyUpkeepStore, SummaryPageLink, UnlinkedIncome } from "../src/services/monthly-upkeep";
-import { categorizeLearnedExpenses, findRecurringExpenses, runMonthlyUpkeep } from "../src/services/monthly-upkeep";
+import { categorizeLearnedExpenses, runMonthlyUpkeep } from "../src/services/monthly-upkeep";
 import type { RecordedExpense } from "../src/types/expense";
 
 const NOW = new Date("2027-01-05T00:30:00Z");
 
-function fakeStore(options: {
-	pages: SummaryPageLink[];
-	incomes?: UnlinkedIncome[];
-	edited?: string[];
-	recorded?: RecordedExpense[];
-}) {
+function fakeStore(options: { pages: SummaryPageLink[]; incomes?: UnlinkedIncome[]; edited?: string[] }) {
 	const links: string[] = [];
 	const store: MonthlyUpkeepStore = {
 		querySummaryPageLinks: async (from, to) =>
@@ -22,9 +17,6 @@ function fakeStore(options: {
 		},
 		linkIncomeToSummary: async (pageId, summaryPageId) => void links.push(`${pageId}→${summaryPageId}`),
 		queryExpenseMonthsEditedSince: async () => options.edited ?? [],
-		queryRecordedExpenses: async (from, to) => (options.recorded ?? []).filter(({ date }) => date >= from && date < to),
-		createExpensePage: async (expense, summaryPageId) =>
-			void links.push(`${expense.date} ${expense.name} ${expense.amount}→${summaryPageId}`),
 	};
 	return { store, links };
 }
@@ -43,7 +35,6 @@ describe("runMonthlyUpkeep", () => {
 		expect(await runMonthlyUpkeep(store, NOW)).toEqual({
 			previousLinked: 1,
 			incomesLinked: 2,
-			recurringCreated: 0,
 			stalePageId: null,
 		});
 		expect(links).toEqual(["2027-01→2026-12", "給料→2026-12", "賞与→2027-01"]);
@@ -54,7 +45,6 @@ describe("runMonthlyUpkeep", () => {
 		expect(await runMonthlyUpkeep(store, NOW)).toEqual({
 			previousLinked: 0,
 			incomesLinked: 0,
-			recurringCreated: 0,
 			stalePageId: "2026-10",
 		});
 	});
@@ -68,36 +58,6 @@ describe("runMonthlyUpkeep", () => {
 		const pick = async (time: string) => (await runMonthlyUpkeep(store, new Date(time))).stalePageId;
 		expect(await pick("2027-01-05T00:30:00Z")).toBe("2026-09");
 		expect(await pick("2027-01-05T01:30:00Z")).toBe("2026-10");
-	});
-});
-
-describe("毎月同じ現金の支払い", () => {
-	const paid = (date: string, name = "家賃", amount = 50000, paymentMethod = "現金"): RecordedExpense => ({
-		pageId: date + name,
-		date,
-		name,
-		amount,
-		paymentMethod,
-		category: "居住費",
-		note: "",
-	});
-	const rents = ["2026-10-27", "2026-11-27", "2026-12-27"].map((date) => paid(date));
-
-	it("3ヶ月続いた支払いを、同じ日に決まった時刻だけ登録する", async () => {
-		const { store, links } = fakeStore({ pages: [page("2027-01", true)], incomes: [], recorded: rents });
-		expect((await runMonthlyUpkeep(store, new Date("2027-01-27T00:30:00Z"))).recurringCreated).toBe(1);
-		expect((await runMonthlyUpkeep(store, new Date("2027-01-27T01:30:00Z"))).recurringCreated).toBe(0);
-		expect(links).toEqual(["2027-01-27 家賃 50000→2027-01"]);
-	});
-
-	it("日・金額・支払い方法が揃わないものと、今月すでにあるものは登録しない", () => {
-		const today = "2027-01-27";
-		expect(findRecurringExpenses(rents, today)).toHaveLength(1);
-		expect(findRecurringExpenses(rents, "2027-01-26")).toEqual([]);
-		expect(findRecurringExpenses(rents.slice(1), today)).toEqual([]);
-		expect(findRecurringExpenses([...rents.slice(1), paid("2026-10-27", "家賃", 49000)], today)).toEqual([]);
-		expect(findRecurringExpenses([...rents.slice(1), paid("2026-10-27", "家賃", 50000, "カード")], today)).toEqual([]);
-		expect(findRecurringExpenses([...rents, paid("2027-01-25", "家賃", 51000)], today)).toEqual([]);
 	});
 });
 

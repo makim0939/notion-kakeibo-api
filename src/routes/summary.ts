@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { AppEnv, Bindings } from "../env";
 import { buildErrorBody } from "../lib/response";
 import { apiKeyAuth } from "../middleware/auth";
-import { SummaryPageError } from "../services/notion";
+import { SummaryPageError } from "../services/notion/summaries";
 import { createNotionServiceFromEnv, refreshSummaryPage } from "../services/summary-refresh";
 
 /** Notion の id() はハイフン無しの32桁で返る。ハイフン付きも受け付ける。 */

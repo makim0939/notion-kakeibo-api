@@ -2,17 +2,13 @@ import { Hono } from "hono";
 import type { AppEnv } from "../env";
 import { todayInJst } from "../lib/date";
 import { describeError, log } from "../lib/log";
-import { buildErrorBody, toFieldErrors } from "../lib/response";
+import { readBody } from "../lib/request";
 import { apiKeyAuth } from "../middleware/auth";
 import { buildCategoryIndex, decideCategory } from "../services/category";
-import { createNotionService } from "../services/notion";
+import { CATEGORY_HISTORY_LIMIT, nameAwaitingExpense } from "../services/mail-import";
+import type { createNotionService } from "../services/notion";
+import { createNotionServiceFromEnv } from "../services/summary-refresh";
 import { expenseSchema } from "../validators/expense";
-
-/**
- * カテゴリ学習に使う履歴の件数。
- * DB 全件を舐めると登録が件数に比例して遅くなるため、直近ぶんだけを見る。
- */
-const CATEGORY_HISTORY_LIMIT = 300;
 
 export const expensesRoute = new Hono<AppEnv>();
 
@@ -21,40 +17,28 @@ expensesRoute.use("*", apiKeyAuth);
 expensesRoute.post("/", async (c) => {
 	const requestId = c.get("requestId");
 
-	const body = await c.req.json().catch(() => undefined);
-	if (body === undefined) {
-		return c.json(buildErrorBody("invalid_json", "リクエストボディが JSON として解釈できません。", requestId), 400);
-	}
-
-	const parsed = expenseSchema.safeParse(body);
-	if (!parsed.success) {
-		const errors = toFieldErrors(parsed.error);
-		return c.json(
-			buildErrorBody("validation_error", errors[0]?.message ?? "リクエストが不正です。", requestId, errors),
-			400,
-		);
-	}
-
-	const expense = parsed.data;
+	const expense = await readBody(c, expenseSchema);
 	// 購入日の入力を省けるよう、未指定なら JST の今日を補完する。
 	const date = expense.date ?? todayInJst();
 
-	const notionService = createNotionService({
-		apiKey: c.env.NOTION_API_KEY,
-		databaseId: c.env.NOTION_DATABASE_ID,
-		dataSourceId: c.env.NOTION_DATASOURCE_ID,
-		summaryDataSourceId: c.env.NOTION_SUMMARY_DATA_SOURCE_ID,
-		incomeDataSourceId: c.env.NOTION_INCOME_DATA_SOURCE_ID,
-	});
+	const notionService = createNotionServiceFromEnv(c.env);
 
 	// カテゴリは自動決定に対応するため、リクエストに含まれないことを許容している。
 	// 指定がある場合は履歴を引かずにそのまま使う（無駄な Notion 呼び出しを避ける）。
 	const category = expense.category ?? (await autoCategory(notionService, expense.name, requestId));
 
-	// fetchSummaryIdByDate は getFullYear/getMonth（Workers では UTC）で月を判定するため、
-	// 購入日を UTC 0時として渡す。JST 補正を掛けると月初が前月にずれる。
-	const summaryPageId = await notionService.fetchSummaryIdByDate(new Date(`${date}T00:00:00Z`));
-	const notionPage = await notionService.createExpensePage({ ...expense, date, category }, summaryPageId);
+	const awaitingPageId =
+		expense.paymentMethod === "カード"
+			? await nameAwaitingExpense(notionService, { name: expense.name, category, amount: expense.amount, date })
+			: null;
+	const notionPage =
+		awaitingPageId === null
+			? await notionService.createExpensePage(
+					{ ...expense, date, category },
+					// 購入日を UTC 0時として渡す。JST 補正を掛けると月初が前月にずれる。
+					await notionService.fetchSummaryIdByDate(new Date(`${date}T00:00:00Z`)),
+				)
+			: { id: awaitingPageId, url: `https://www.notion.so/${awaitingPageId.replaceAll("-", "")}` };
 
 	return c.json({
 		success: true,

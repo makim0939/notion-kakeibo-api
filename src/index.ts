@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import type { AppEnv, Bindings } from "./env";
 import { currentMonthInJst, previousMonth } from "./lib/date";
 import { describeError, log } from "./lib/log";
+import { InvalidRequestError } from "./lib/request";
 import { buildErrorBody } from "./lib/response";
 import { apiKeyAuth } from "./middleware/auth";
 import { requestContext } from "./middleware/request-context";
@@ -11,7 +12,7 @@ import { importsRoute } from "./routes/imports";
 import { monthlyRoute } from "./routes/monthly";
 import { summaryRoute } from "./routes/summary";
 import { categorizeLearnedExpenses, runMonthlyUpkeep } from "./services/monthly-upkeep";
-import { createNotionServiceFromEnv, refreshRecentSummaries, refreshSummaryPage } from "./services/summary-refresh";
+import { createNotionServiceFromEnv, refreshMonthSummary, refreshSummaryPage } from "./services/summary-refresh";
 import { EXPENSE_CATEGORIES, PAYMENT_METHODS, UNCATEGORIZED } from "./types/expense";
 
 const app = new Hono<AppEnv>();
@@ -41,6 +42,10 @@ app.notFound((c) => c.json(buildErrorBody("not_found", "エンドポイントが
 
 app.onError((err, c) => {
 	const requestId = c.get("requestId");
+
+	if (err instanceof InvalidRequestError) {
+		return c.json(buildErrorBody(err.code, err.message, requestId, err.errors), 400);
+	}
 
 	if (isNotionClientError(err)) {
 		// Notion のメッセージには内部情報が載りうるのでログにだけ残す。
@@ -72,11 +77,17 @@ app.onError((err, c) => {
 	return c.json(buildErrorBody("internal_error", "エラーが起きました。もう一度お試しください。", requestId), 500);
 });
 
-/** wrangler.jsonc の crons と揃える。 */
-const UPKEEP_CRON = "30 * * * *";
-
+/** 定期実行。wrangler.jsonc の crons と揃える。1回あたりの呼び出し回数に上限があるので、時刻を分けている。 */
 async function scheduled(event: ScheduledController, env: Bindings) {
-	await (event.cron === UPKEEP_CRON ? runUpkeep(event, env) : refreshSummaries(event, env));
+	switch (event.cron) {
+		case "0 * * * *":
+			return refreshSummary(event, env, currentMonthInJst());
+		case "15 * * * *":
+			// 月初は前月の資産額をあとから記入することが多いので、前月も見る。
+			return refreshSummary(event, env, previousMonth(currentMonthInJst()));
+		default:
+			return runUpkeep(event, env);
+	}
 }
 
 /** 定期実行。リレーションと未分類のカテゴリを補完し、あとから支出が変わった過去の月のサマリを作り直す。 */
@@ -99,26 +110,23 @@ async function runUpkeep(event: ScheduledController, env: Bindings) {
 }
 
 /**
- * 定期実行。今月と前月のサマリページを最新化する。
- * 内容が変わっていなければ何も書かないので、頻繁に走っても
- * Notion の更新履歴は汚れない。手動更新（GET /summary）を待たずに
- * 「後から資産額を記入した」ケースを拾える。
+ * 定期実行。その月のサマリページを最新化する。
+ * 内容が変わっていなければ何も書かないので、頻繁に走っても Notion の更新履歴は汚れない。
  */
-async function refreshSummaries(event: ScheduledController, env: Bindings) {
+async function refreshSummary(event: ScheduledController, env: Bindings, month: string) {
 	const startedAt = Date.now();
 
 	try {
-		const results = await refreshRecentSummaries(createNotionServiceFromEnv(env));
+		const results = await refreshMonthSummary(createNotionServiceFromEnv(env), month);
 
 		log("info", "summary_cron", {
 			cron: event.cron,
 			durationMs: Date.now() - startedAt,
-			total: results.length,
-			changed: results.filter((result) => result.status !== "unchanged").length,
-			pages: results.map((result) => ({ month: result.month, status: result.status })),
+			month,
+			statuses: results.map((result) => result.status),
 		});
 	} catch (error) {
-		log("error", "summary_cron_failed", { cron: event.cron, ...describeError(error) });
+		log("error", "summary_cron_failed", { cron: event.cron, month, ...describeError(error) });
 	}
 }
 

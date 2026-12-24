@@ -1,6 +1,6 @@
-import { currentMonthInJst, monthRange, previousMonth, todayInJst } from "../lib/date";
+import { currentMonthInJst, monthRange, previousMonth } from "../lib/date";
 import { describeError, log } from "../lib/log";
-import type { CategoryHistoryRecord, ExpensePatch, ExpenseRequest, RecordedExpense } from "../types/expense";
+import type { CategoryHistoryRecord, ExpensePatch, RecordedExpense } from "../types/expense";
 import { buildCategoryIndex, learnedCategory } from "./category";
 import { CATEGORY_HISTORY_LIMIT } from "./mail-import";
 
@@ -24,21 +24,14 @@ export type MonthlyUpkeepStore = {
 	queryUnlinkedIncomes(from: string, toExclusive: string): Promise<UnlinkedIncome[]>;
 	linkIncomeToSummary(pageId: string, summaryPageId: string): Promise<void>;
 	queryExpenseMonthsEditedSince(since: Date, purchasedBefore: string): Promise<string[]>;
-	queryRecordedExpenses(from: string, toExclusive: string): Promise<RecordedExpense[]>;
-	createExpensePage(expense: ExpenseRequest, summaryPageId: string | null): Promise<unknown>;
 };
 
 export type MonthlyUpkeepResult = {
 	previousLinked: number;
 	incomesLinked: number;
-	/** 家賃のような毎月同じ現金の支払いを、自動で登録した件数。 */
-	recurringCreated: number;
 	/** 本文の作り直しが必要な、前月より前の月のサマリページ。 */
 	stalePageId: string | null;
 };
-
-/** 毎月同じ支払いを調べる時刻。日本時間の9時と21時台。1回失敗しても、同じ日にもう一度試せる。 */
-const RECURRING_HOURS_UTC = [0, 12];
 
 /** この時間内に編集された支出を見て、過去の月のサマリを作り直す。毎時の実行を数回落としても拾える長さ。 */
 const EDITED_WITHIN_MS = 3 * 60 * 60 * 1000;
@@ -88,19 +81,6 @@ export async function runMonthlyUpkeep(
 		return linked;
 	});
 
-	const recurringCreated = await attempt("recurring_expense_failed", 0, async () => {
-		const today = todayInJst(now);
-		if (!RECURRING_HOURS_UTC.includes(now.getUTCHours())) {
-			return 0;
-		}
-		const start = monthRange(previousMonth(previousMonth(lastMonth))).start;
-		const due = findRecurringExpenses(await store.queryRecordedExpenses(start, toExclusive), today);
-		for (const expense of due) {
-			await store.createExpensePage(expense, pageIdOf(thisMonth));
-		}
-		return due.length;
-	});
-
 	const stalePageId = await attempt("stale_summary_lookup_failed", null, async () => {
 		const months = await store.queryExpenseMonthsEditedSince(new Date(now.getTime() - EDITED_WITHIN_MS), from);
 		if (months.length === 0) {
@@ -112,7 +92,7 @@ export async function runMonthlyUpkeep(
 		return (await store.querySummaryPageLinks(start, endExclusive))[0]?.pageId ?? null;
 	});
 
-	return { previousLinked, incomesLinked, recurringCreated, stalePageId };
+	return { previousLinked, incomesLinked, stalePageId };
 }
 
 /** 1回にカテゴリを付け直す件数の上限。残りは次の回に続ける。 */
@@ -148,41 +128,6 @@ export async function categorizeLearnedExpenses(
 		await store.updateExpensePage(pageId, { category });
 	}
 	return targets.length;
-}
-
-/**
- * 家賃のように、直近3ヶ月とも同じ日・同じ名前・同じ金額だった現金の支払いを、今日の分として返す。
- * 今月すでに同じ名前の支出があれば、本人が入れたものとみなして何もしない。
- */
-export function findRecurringExpenses(recorded: RecordedExpense[], today: string): ExpenseRequest[] {
-	const thisMonth = today.slice(0, 7);
-	const months = [previousMonth(thisMonth)];
-	months.push(previousMonth(months[0]));
-	months.push(previousMonth(months[1]));
-
-	const cash = recorded.filter((expense) => expense.paymentMethod === "現金" && expense.amount > 0);
-	const due = cash.filter(
-		(last) =>
-			last.date === `${months[0]}${today.slice(7)}` &&
-			months.every((month) =>
-				cash.some(
-					(expense) =>
-						expense.date === `${month}${today.slice(7)}` &&
-						expense.name === last.name &&
-						expense.amount === last.amount,
-				),
-			) &&
-			!recorded.some((expense) => expense.date.startsWith(thisMonth) && expense.name === last.name),
-	);
-
-	return [...new Map(due.map((expense) => [expense.name, expense])).values()].map(({ name, amount, category }) => ({
-		name,
-		amount,
-		category,
-		date: today,
-		paymentMethod: "現金",
-		note: "毎月の自動登録",
-	}));
 }
 
 async function attempt<T>(event: string, fallback: T, task: () => Promise<T>): Promise<T> {

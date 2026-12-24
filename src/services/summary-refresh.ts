@@ -4,8 +4,8 @@ import { describeError, log } from "../lib/log";
 import type { MonthlyExpense } from "../types/expense";
 import type { ExpenseBreakdown } from "./expense-breakdown";
 import { breakdownExpenses } from "./expense-breakdown";
-import type { SummarySectionStatus } from "./notion";
 import { createNotionService } from "./notion";
+import type { SummarySectionStatus } from "./notion/summary-section";
 import { renderSummaryBlocks } from "./summary-page";
 
 export type SummaryRefreshResult = {
@@ -123,29 +123,15 @@ export function latestCardRecord(expenses: MonthlyExpense[]): string | null {
 	return dates.sort().at(-1) ?? null;
 }
 
-/**
- * 定期実行で見る対象は「今月」と「前月」のサマリページ。
- * 月初は前月の資産額を後から記入することが多く、今月だけだと取りこぼすため。
- */
-export async function refreshRecentSummaries(
+/** 指定した月のサマリページを最新化する。ふつうは1枚で、まだ作られていなければ何もしない。 */
+export async function refreshMonthSummary(
 	notionService: NotionService,
-	now: Date = new Date(),
+	month: string,
 ): Promise<SummaryRefreshResult[]> {
-	const thisMonth = currentMonthInJst(now);
-	const from = monthRange(previousMonth(thisMonth)).start;
-	const toExclusive = monthRange(thisMonth).endExclusive;
-
-	const pageIds = await notionService.querySummaryPageIds(from, toExclusive);
+	const { start, endExclusive } = monthRange(month);
 	const results: SummaryRefreshResult[] = [];
-
-	for (const pageId of pageIds) {
-		try {
-			results.push(await refreshSummaryPage(notionService, pageId));
-		} catch (error) {
-			// 1枚失敗しても残りは処理する。
-			log("error", "summary_refresh_failed", { pageId, ...describeError(error) });
-		}
+	for (const pageId of await notionService.querySummaryPageIds(start, endExclusive)) {
+		results.push(await refreshSummaryPage(notionService, pageId));
 	}
-
 	return results;
 }
