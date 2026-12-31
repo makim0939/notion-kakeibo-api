@@ -14,7 +14,10 @@ const ORDER_QUERY =
 	"({subject:注文 subject:購入 subject:買い上げ subject:明細 subject:receipt subject:order} " +
 	"-subject:給与 -category:promotions -from:emagazine.rakuten.co.jp -from:rakuten-card.co.jp -from:rakuten-sec.co.jp)";
 
-const QUERY = `{${PAYMENT_QUERY} ${ORDER_QUERY}}`;
+/** 楽天証券の月末のメール。投資の評価額の合計を取る。 */
+const INVESTMENT_QUERY = "(from:service@rakuten-sec.co.jp subject:投信基準価額メール)";
+
+const QUERY = `{${PAYMENT_QUERY} ${ORDER_QUERY} ${INVESTMENT_QUERY}}`;
 
 /** 定期実行で見る期間。止まっていても、この日数以内なら自動で追いつく。 */
 const LOOKBACK = "newer_than:14d";

@@ -25,22 +25,26 @@ function saveMonth(input) {
 /** 毎月1日と5日に実行される。前月までに入力の済んでいない月があれば、画面のリンクをメールで送る。 */
 function remindMonthlyInput() {
 	const thisMonth = Utilities.formatDate(new Date(), "Asia/Tokyo", "yyyy-MM");
+	const labels = { salary: "給料", savings: "貯金", investment: "投資" };
+	const missingIn = (month) => Object.keys(labels).filter((field) => month[field] === null);
 	const unfinished = loadMonths()
-		.filter(({ month }) => month < thisMonth)
-		.filter(({ salary, savings, investment }) => [salary, savings, investment].some((value) => value === null))
-		.map(({ month }) => `${Number(month.slice(5))}月`)
+		.filter((month) => month.month < thisMonth && missingIn(month).length > 0)
 		.reverse();
 	if (unfinished.length === 0) {
 		return;
 	}
 	// 画面は古い月から順に開くので、同じ順に並べる。
-	const months = unfinished.join("と");
+	const months = unfinished.map(({ month }) => `${Number(month.slice(5))}月`).join("と");
+	const missing = Object.keys(labels)
+		.filter((field) => unfinished.some((month) => missingIn(month).includes(field)))
+		.map((field) => labels[field])
+		.join("・");
 
 	const url = PropertiesService.getScriptProperties().getProperty("WEB_APP_URL");
 	MailApp.sendEmail(
 		Gmail.Users.getProfile("me").emailAddress,
 		`${months}の家計簿の仕上げ`,
-		`次の画面で、${months}の給料・貯金・投資を入力してください。\n${url}`,
+		`次の画面で、${months}の${missing}を入力してください。\n${url}`,
 	);
 }
 

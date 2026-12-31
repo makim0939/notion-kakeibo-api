@@ -1,17 +1,18 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../env";
-import { log } from "../lib/log";
+import { describeError, log } from "../lib/log";
 import { readBody } from "../lib/request";
 import { buildErrorBody } from "../lib/response";
 import { apiKeyAuth } from "../middleware/auth";
 import { parseCardNotification } from "../services/card-notification";
 import { CashMemoError, importCashMemo } from "../services/cash-memo";
+import { importInvestmentMail, parseInvestmentMail } from "../services/investment-mail";
 import { expirePendingExpenses, importPaymentMail } from "../services/mail-import";
 import { importOrderMail, parseOrderMail } from "../services/order-mail";
 import { PaymentMailFormatError, parsePaymentMail } from "../services/payment-mail";
 import { importPayPayCsv, PayPayCsvError } from "../services/paypay-csv";
 import { importPayPayNotice, parsePayPayNotice } from "../services/paypay-notification";
-import { createNotionServiceFromEnv } from "../services/summary-refresh";
+import { createNotionServiceFromEnv, refreshSummaryPage } from "../services/summary-refresh";
 import { cardNotificationSchema } from "../validators/card-notification";
 import { paymentMailSchema } from "../validators/payment-mail";
 import { cashMemoSchema, payPayCsvSchema } from "../validators/text-import";
@@ -71,11 +72,23 @@ importsRoute.post("/mail", async (c) => {
 		const mail = parsePaymentMail(input);
 		const notionService = createNotionServiceFromEnv(c.env);
 		if (mail === null) {
+			const receivedAt = input.receivedAt ? new Date(input.receivedAt) : new Date();
+			const investment = parseInvestmentMail(input, receivedAt);
+			if (investment !== null) {
+				const { status, summaryPageId } = await importInvestmentMail(notionService, investment);
+				if (status === "imported" && summaryPageId) {
+					// 入力はできているので、作り直しに失敗しても1時間ごとの更新に任せる。
+					await refreshSummaryPage(notionService, summaryPageId).catch((error) =>
+						log("warn", "monthly_summary_refresh_failed", { requestId, ...describeError(error) }),
+					);
+				}
+				log("info", "investment_mail_imported", { requestId, mailId: input.id, status });
+				return c.json({ success: true, status }, status === "waiting" ? 202 : 200);
+			}
 			const order = parseOrderMail(input);
 			if (order === null) {
 				return c.json({ success: true, status: "ignored" });
 			}
-			const receivedAt = input.receivedAt ? new Date(input.receivedAt) : new Date();
 			const { status } = await importOrderMail(notionService, input.id, order, receivedAt);
 			log("info", "order_mail_imported", { requestId, mailId: input.id, status });
 			return c.json({ success: true, status }, status === "waiting" ? 202 : 200);
