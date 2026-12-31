@@ -199,11 +199,11 @@ function bar(value: number, max: number, color: NotionColor): Span[] {
 }
 
 /**
- * 「💰総資産」は貯金＋投資の数式なので、両方未入力でも 0 が入る。
- * 「未入力 → 0 円」と出るのは紛らわしいため、内訳が両方空なら未入力として扱う。
+ * 「💰総資産」は貯金＋投資の数式なので、片方が未入力でも、入っている分だけの金額になる。
+ * 投資はメールから先に入るため、貯金が揃うまでは大きく減ったように見えてしまう。両方揃うまで未入力として扱う。
  */
 function totalOf(total: number | null, savings: number | null, investment: number | null): number | null {
-	return savings === null && investment === null ? null : total;
+	return savings === null || investment === null ? null : total;
 }
 
 /** 「前月 → 今月 (増減)」の1行。前月をグレーに落として、今月の数字を目立たせる。 */

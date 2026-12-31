@@ -31,6 +31,16 @@ describe("サマリの表示", () => {
 		expect(text).not.toContain("カードの記録");
 	});
 
+	it("貯金と投資の片方だけが入った月は、総資産を未入力と出す", () => {
+		const previous = { previousTotalAssets: 300, previousSavings: 200, previousInvestment: 100 };
+		const render = (savings: number | null) =>
+			JSON.stringify(
+				renderSummaryBlocks({ ...values, ...previous, savings, investment: 150, totalAssets: (savings ?? 0) + 150 }),
+			);
+		expect(render(null)).not.toContain("-150 円");
+		expect(render(250)).toContain("+100 円");
+	});
+
 	it("カードの記録がいつまであるかを出す", () => {
 		const row = (date: string, note: string) => ({ name: "", amount: 1, category: "", date, note });
 		const until = latestCardRecord([

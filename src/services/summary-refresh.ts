@@ -40,11 +40,12 @@ export async function refreshSummaryPage(notionService: NotionService, pageId: s
 		await focusExpenseView(notionService, pageId, month);
 	}
 
+	const income = await sumIncomes(notionService, month);
 	const { breakdown, cardRecordedUntil } = await loadExpenses(notionService, month);
 	const updatedAt = nowInJst();
 	const { status } = await notionService.replaceSummarySection(
 		pageId,
-		renderSummaryBlocks(values, breakdown, updatedAt, cardRecordedUntil),
+		renderSummaryBlocks({ ...values, income: income ?? values.income }, breakdown, updatedAt, cardRecordedUntil),
 	);
 
 	return { pageId, title: values.title, month, status, updatedAt };
@@ -84,6 +85,24 @@ async function focusExpenseView(notionService: NotionService, pageId: string, mo
 		}
 	} catch (error) {
 		log("warn", "expense_view_unavailable", { month, pageId, ...describeError(error) });
+	}
+}
+
+/**
+ * その月の収入を合計する。
+ * サマリの「総収入」（ロールアップ）は、API から読むと収入が入っていても 0 になることがあるので、収入の行から求める。
+ */
+async function sumIncomes(notionService: NotionService, month: string | null): Promise<number | null> {
+	if (month === null) {
+		return null;
+	}
+	try {
+		const { start, endExclusive } = monthRange(month);
+		const incomes = await notionService.queryIncomes(start, endExclusive);
+		return incomes.reduce((sum, { amount }) => sum + (amount ?? 0), 0);
+	} catch (error) {
+		log("warn", "incomes_unavailable", { month, ...describeError(error) });
+		return null;
 	}
 }
 
