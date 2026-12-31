@@ -154,7 +154,7 @@ function toAmount(value: string): number {
 }
 
 /** HTML のタグを落とし、空白の連続を1つにまとめる。表のセル同士がくっつかないようタグは空白に置き換える。 */
-function toPlainText(body: string): string {
+export function toPlainText(body: string): string {
 	return stripTags(body).replace(BLANKS, " ");
 }
 
